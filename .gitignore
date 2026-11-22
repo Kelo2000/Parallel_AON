@@ -1,0 +1,34 @@
+# Compiled MaPLe binaries
+/main
+/test
+
+# Generated data and results (regenerate with `make data` / experiments)
+data/processed/*
+!data/processed/.gitkeep
+results/**/*
+!results/*/
+!results/*/.gitkeep
+
+# Raw data: track only the networks we use
+data/raw/*
+!data/raw/SiouxFalls/
+!data/raw/Chicago-Sketch/
+!data/raw/Eastern-Massachusetts/
+!data/raw/chicago-regional/
+# ChicagoRegional_trips.tntp is 66 MB (GitHub warns above 50 MB) — not tracked
+data/raw/chicago-regional/ChicagoRegional_trips.tntp
+
+# Old full download of the TransportationNetworks repo (not part of the project)
+/Data/
+/data/raw/
+# Python
+__pycache__/
+*.pyc
+
+# Editors / OS
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+CLAUDE.md
