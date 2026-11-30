@@ -1,13 +1,15 @@
 (* main.sml — load a network, benchmark sequential AON, check the result.
 
-   Usage:  ./main @mpl procs <P> -- <prefix> [-repeat R]
+   Usage:  ./main @mpl procs <P> -- <prefix> [-version seq|par] [-repeat R]
      <prefix>  file prefix without extension, e.g. data/processed/SiouxFalls
                or tests/tiny/guide (reads <prefix>.graph and <prefix>.demand)
+     -version  seq = AonSeq.aon (sequential baseline, default)
+               par = AonPar.aon_par (Level 1: origins in parallel)
      -repeat R number of timed AON runs (default 5)
 
    Three phases, each timed SEPARATELY with Util.getTime:
      1. Load    — read the files.                  (timed for information only)
-     2. AON     — AonSeq.aon, R times.             THE ONLY BENCHMARKED PART
+     2. AON     — the chosen version, R times.     THE ONLY BENCHMARKED PART
      3. Checks  — total travel time two ways,      (timed for information only)
                   flow conservation.
    Only phase 2 is the benchmark; loading and checks are never part of the
@@ -15,7 +17,7 @@
 
 structure N = Network
 
-val usage = "usage: ./main @mpl procs <P> -- <prefix> [-repeat R]"
+val usage = "usage: ./main @mpl procs <P> -- <prefix> [-version seq|par] [-repeat R]"
 
 val prefix =
   case CommandLineArgs.positional () of
@@ -23,6 +25,14 @@ val prefix =
   | _ => Util.die usage
 
 val repeat = CommandLineArgs.parseInt "repeat" 5
+
+(* Which AON to benchmark. Both return the flow array (one entry per link ID). *)
+val version = CommandLineArgs.parseString "version" "seq"
+val run_aon : N.graph * N.demand -> real Array.array =
+  case version of
+    "seq" => AonSeq.aon
+  | "par" => AonPar.aon_par
+  | _ => Util.die ("error: -version must be seq or par\n" ^ usage)
 val _ = if repeat >= 1 then () else Util.die "error: -repeat must be at least 1"
 
 fun fmt_real (digits: int) (x: real) : string =
@@ -72,14 +82,15 @@ fun bench (i: int) (last: real Array.array option, times: real list) =
   if i > repeat then (last, List.rev times)
   else
     let
-      val (flow, t) = Util.getTime (fn () => AonSeq.aon (g, d))
+      val (flow, t) = Util.getTime (fn () => run_aon (g, d))
       val secs = Time.toReal t
     in
       print ("  run " ^ Int.toString i ^ ": " ^ fmt_real 4 secs ^ "s\n");
       bench (i + 1) (SOME flow, secs :: times)
     end
 
-val _ = print ("AON (sequential), " ^ Int.toString repeat ^ " run(s):\n")
+val _ = print ("AON (" ^ version ^ ", procs " ^ Int.toString Concurrency.numberOfProcessors ^ "), "
+               ^ Int.toString repeat ^ " run(s):\n")
 val (last_flow, times) =
   bench 1 (NONE, [])
   handle Fail msg => Util.die ("error in AON: " ^ msg)

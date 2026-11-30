@@ -7,6 +7,7 @@ data/processed/*
 !data/processed/.gitkeep
 results/**/*
 !results/*/
+!results/plots/**
 !results/*/.gitkeep
 
 # Raw data: track only the networks we use

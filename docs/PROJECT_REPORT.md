@@ -1,6 +1,5 @@
 # Parallel All-or-Nothing Traffic Assignment in MaPLe — Project Report
 
-*Programming Parallel Algorithms, NYU, Fall 2026 — Kelo*
 
 ---
 
@@ -62,28 +61,33 @@ Parallel_AON/
 ├── lib/                      mpllib from hw6 (course version; never edited)
 ├── src/
 │   ├── common/               shared by seq and par
-│   │   ├── Network.sml       graph + demand records, loaders           (M2)
-│   │   ├── FlowIO.sml        write the flow array to a file      (placeholder)
-│   │   └── SEARCH.sml        search interface                    (placeholder)
-│   ├── seq/                  sequential only
-│   │   └── AonSeq.sml        ALL sequential AON code for now: min-heap,
-│   │                         Dijkstra, tree loading, aon, checks       (M3)
-│   ├── par/                  parallel only
-│   │   ├── AtomicAdd.sml     CAS add on reals                           (M5)
-│   │   ├── AonPar.sml        origins in parallel + CAS combine          (M5)
-│   │   ├── FrontierBF.sml    frontier Bellman–Ford search               (M6)
-│   │   └── DeltaStepping.sml Δ-stepping search                          (M6)
-│   └── main.sml              load → pick version → time AON → write flows
+│   │   ├── Network.sml       graph + demand records (CSR), loaders     (M2)
+│   │   ├── FlowIO.sml        (placeholder, comment only, not used yet)
+│   │   └── SEARCH.sml        (placeholder, comment only, not used yet)
+│   ├── seq/                  sequential only: ONE file
+│   │   └── AonSeq.sml        ALL sequential code: min-heap, Dijkstra,
+│   │                         load_tree, aon, and the checks
+│   │                         (total_travel_time, total_trip_time,
+│   │                         conservation_error)                       (M3)
+│   ├── par/                  parallel only: ONE file in use
+│   │   ├── AonPar.sml        ALL parallel code: atomic_add (CAS),
+│   │   │                     load_tree_par, aon_par (origins in
+│   │   │                     parallel, Dijkstra from AonSeq inside)    (M5)
+│   │   ├── AtomicAdd.sml     (placeholder, comment only, not used)
+│   │   ├── FrontierBF.sml    (placeholder for M6, comment only)
+│   │   └── DeltaStepping.sml (placeholder for M6, comment only)
+│   └── main.sml              load → pick -version seq|par → time AON
+│                             R times → checks
 ├── tests/
-│   ├── test.sml              MaPLe unit tests                           (M3)
+│   ├── test.sml              (placeholder, comment only)
 │   └── tiny/                 hand-made networks + hand-solved flows
 │       ├── guide.graph       A–E example from the tree-loading guide
 │       ├── guide.demand
 │       └── README.md         expected dist, settle order, flows, total travel time
 ├── scripts/
 │   ├── convert_tntp.py       TNTP → .graph / .demand                    (M1)
-│   ├── check.py              checker                                    (M4)
-│   ├── run_experiments.sh    networks × workers × versions              (M7)
+│   ├── check.py              (placeholder; checks are in AonSeq.sml)    (M4)
+│   ├── run_experiments.sbatch  SLURM job: networks × workers × versions (M7)
 │   └── plot.py               speedup / memory plots                     (M7)
 ├── data/
 │   ├── raw/                  TNTP files as downloaded (never edited)
@@ -97,8 +101,13 @@ Parallel_AON/
 ### Dependency rule
 
 - **Current simplification:** all sequential AON code lives in **one file, `src/seq/AonSeq.sml`**
-  (heap, Dijkstra, tree loading, `aon`, check). It uses only `lib/` and `src/common/Network.sml`.
-  It will be split into separate files later, when the parallel searches are added.
+  (heap, Dijkstra, tree loading, `aon`, checks). It uses only `lib/` and `src/common/Network.sml`.
+- **Same for the parallel code:** all of it lives in **one file, `src/par/AonPar.sml`**
+  (`atomic_add`, `load_tree_par`, `aon_par`). It uses `src/common/Network.sml` and calls
+  `AonSeq.dijkstra` for the search inside each origin.
+- The other files in `src/common/`, `src/par/` and `tests/` contain only a comment. They are
+  compiled (listed in `main.mlb`) but define nothing. The code may be split into separate
+  files later, when the parallel searches (M6) are added.
 - `common/` uses only `lib/`.
 - `seq/` uses `common/`.
 - `par/` uses `common/` and may call the sequential code (Level 1 runs sequential Dijkstra inside each origin).
@@ -115,13 +124,13 @@ This keeps the sequential baseline free of any parallel code, so the baseline is
 |---|---|---|---|---|
 | M0 | Project setup | folders, placeholders, CLAUDE.md, report, Makefile, mlb files, .gitignore | structure exists; `lib/` copied | ✅ |
 | M1 | Data conversion | `scripts/convert_tntp.py` | every network converts; summaries match the expected numbers | ✅ |
-| M2 | MaPLe loader | `src/common/Network.sml`, `src/main.sml` | MaPLe prints the same summary as Python | ✅ code written / awaiting run |
-| M3 | Sequential baseline | `SEARCH.sml`, `BinaryHeap.sml`, `Dijkstra.sml`, `AonSeq.sml`, `FlowIO.sml`, `tests/test.sml` | flows written for Sioux Falls | ✅ sequential AON + checks: code written / awaiting run |
-| M4 | Checker | `scripts/check.py`, `tests/tiny/` | passes on the hand-solved tiny network and on Sioux Falls | ⏳ |
-| M5 | Parallel over origins | `AtomicAdd.sml`, `AonPar.sml` (Dijkstra inside) | matches seq at every worker count; first speedups on Chicago Sketch | ⏳ |
+| M2 | MaPLe loader | `src/common/Network.sml`, `src/main.sml` | MaPLe prints the same summary as Python | ✅ |
+| M3 | Sequential baseline | `src/seq/AonSeq.sml` (heap, Dijkstra, tree loading, `aon`, all in one file) | correct totals on every network (Sioux Falls 3176000.0) | ✅ |
+| M4 | Checker | checks in `src/seq/AonSeq.sml`, run by `src/main.sml`; `tests/tiny/` | passes on the hand-solved tiny network and on Sioux Falls | ✅ (in MaPLe; `scripts/check.py` not needed) |
+| M5 | Parallel over origins | `src/par/AonPar.sml` (atomic add + Dijkstra inside, all in one file) | matches seq at every worker count; first speedups on Chicago Sketch | ✅ (up to 41.7× on Chicago Regional) |
 | — | **Checkpoint Nov 30** | M0–M5 | | |
 | M6 | Parallel shortest paths | `FrontierBF.sml`, `DeltaStepping.sml` | drop-in through `SEARCH.sml`; checker passes | ⏳ |
-| M7 | Experiments | `run_experiments.sh`, `plot.py` | speedup, peak memory, BF vs Δ-stepping, Δ sweep, crossover | ⏳ |
+| M7 | Experiments | `run_experiments.sbatch`, `plot.py` | speedup, peak memory, BF vs Δ-stepping, Δ sweep, crossover | ⏳ |
 | M8 | Final report | `report/` | due Dec 14 | ⏳ |
 | Stretch | Frank–Wolfe loop | — | only if time allows | ⏳ |
 
@@ -480,25 +489,213 @@ make main
 | SiouxFalls | 3176000.0 | PASS | — |
 | Anaheim | (no reference yet; per road must equal per trip) | PASS | — |
 
+**Actual results** (job 19605383, `seq` at 1 worker; same numbers from `par` at every worker count):
+
+| Network | Total travel time (per road = per trip) | Conservation, worst node | Mean AON time (10 runs) |
+|---|---|---|---|
+| Braess | 60.0000 | 0.0000 PASS | < 0.0001 s |
+| SiouxFalls | 3176000.0000 | 0.0000 PASS | 0.0001 s |
+| EMA | 25099.2116 | 0.0000 PASS | 0.0010 s |
+| ChicagoSketch | 16049642.6987 | 0.0000 PASS | 0.0744 s |
+| ChicagoRegional | 22546577.3995 | 0.0000 PASS | 5.8784 s |
+
 See `tests/tiny/README.md` for the hand-solved guide example.
 
 ---
 
 ## 7. Checker (M4)
 
-*To be completed in Milestone 4.*
+**In one sentence:** the checker is written in **MaPLe**, inside `src/seq/AonSeq.sml`, and
+`src/main.sml` runs it automatically after every benchmark (seq or par), so every run checks
+itself.
+
+### 7.1 Design
+
+- **Where:** `AonSeq.total_travel_time`, `AonSeq.total_trip_time` and
+  `AonSeq.conservation_error` (described in Section 6.2). `main.sml` calls them in phase 3 on the
+  flow array of the **last** timed run and prints PASS/FAIL.
+- **Why in MaPLe and not Python:** it reuses the same loader as the benchmark, needs no flow
+  file to be written, and checks the parallel version with exactly the same code. So
+  `scripts/check.py` and `src/common/FlowIO.sml` stay empty placeholders.
+- **Never timed:** the checks run after the timed runs and have their own `check time` line.
+- **Sequential on purpose:** the checker must not depend on the parallel code it checks.
+
+Each run prints:
+
+```
+total travel time (per road)  3176000.0000
+total travel time (per trip)  3176000.0000
+  per road = per trip:   PASS
+conservation, worst node     0.0000
+  conservation:          PASS
+check time 0.0001s
+```
+
+### 7.2 Test cases
+
+| Test | What is known | Result |
+|---|---|---|
+| `tests/tiny/guide` (5 nodes, 6 roads) | solved by hand: total 3750.0, flows 300, 350, 0, 600, 0, 500 (`tests/tiny/README.md`) | matches |
+| SiouxFalls | known total travel time 3176000.0 | 3176000.0000, PASS / PASS |
+| Braess, EMA, ChicagoSketch, ChicagoRegional | per road must equal per trip; conservation 0 | PASS / PASS (Section 6.4) |
+
+### 7.3 Commands
+
+```bash
+./main @mpl procs 1 -- tests/tiny/guide -repeat 1                 # hand-solved: 3750.0, six flows
+./main @mpl procs 1 -- data/processed/SiouxFalls -repeat 5         # known total 3176000.0
+./main @mpl procs 8 -- data/processed/SiouxFalls -version par -repeat 5   # parallel, same checks
+```
 
 ---
 
 ## 8. Parallel AON (M5–M6)
 
-*To be completed in Milestones 5 and 6.*
+### 8.1 Level 1: origins in parallel (M5)
+
+**In one sentence:** `src/par/AonPar.sml` runs the origins **at the same time** (each origin
+still uses the **sequential** Dijkstra from `AonSeq`), and adds trips into **one shared flow
+array** with an atomic add.
+
+**What is private and what is shared**
+
+| Data | Owner | How it is updated |
+|---|---|---|
+| `dist`, `pred_link`, `order`, heap | one origin (made by its own `AonSeq.dijkstra` call) | normal writes |
+| `carry` (trips still to push toward the origin) | one origin (made by its own `load_tree_par` call) | normal writes |
+| `flow` (one value per road) | **shared by all origins** | **atomic add** |
+
+Only `flow` is shared, so only `flow` needs synchronization.
+
+**The three pieces**
+
+1. **`atomic_add (a, i, x)`**: a safe `a[i] += x` built from **compare-and-swap (CAS)**. CAS
+   writes a new value only if the slot still holds the value we read:
+   - read `old = a[i]`, compute `new = old + x`;
+   - `MLton.Parallel.arrayCompareAndSwap (a, i) (old, new)` returns what was in the slot;
+   - if it equals `old` (compared with `Real.==`), the add is done; otherwise another origin
+     changed `a[i]` in between, so try again.
+2. **`load_tree_par`**: the same as `AonSeq.load_tree` (walk the settle order backwards and push
+   each node's trips onto the road it was reached by), with one change: the update of `flow`
+   uses `atomic_add`. The update of `carry` stays a normal write, because `carry` is private.
+3. **`aon_par`**: the same as `AonSeq.aon`, but the loop over origins is
+   `ForkJoin.parfor 1 (0, Z) do_origin` instead of `Util.for`. The **grain size** (the number of
+   loop steps given to one task) is 1, because one origin (a full Dijkstra plus tree loading) is
+   already a large piece of work.
+
+**Determinism.** The order of atomic adds changes from run to run. With decimal trip counts
+this can change the last digits of a road's flow (floating-point addition is not associative).
+With whole-number trips (e.g. Sioux Falls) the result is exactly the same every run. The checks
+use a relative tolerance of 1e-9, so they are not affected.
+
+**How it is chosen:** `./main ... -version par` (default `seq`). Same loader, timer and checks
+as the sequential baseline.
+
+```bash
+./main @mpl procs 16 -- data/processed/ChicagoRegional -version par -repeat 5
+```
+
+**Results** (job 19605383, one 128-core node, 10 runs per point, mean times; full method in
+Section 9):
+
+- **Correctness:** at every worker count (1 to 128) and on all 5 networks, `par` gives the same
+  total travel time as `seq`, and both checks PASS.
+- **Speedup vs the sequential baseline** (`T_seq / T_par(P)`) and **self-speedup**
+  (`T_par(1) / T_par(P)`):
+
+| Network | P = 1 | 2 | 4 | 8 | 16 | 32 | 64 | 128 |
+|---|---|---|---|---|---|---|---|---|
+| ChicagoRegional (vs seq) | 1.04 | 1.78 | 3.35 | 6.56 | 12.51 | 23.08 | 35.21 | **41.69** |
+| ChicagoRegional (self) | 1.00 | 1.71 | 3.21 | 6.30 | 12.01 | 22.16 | 33.81 | 40.03 |
+| ChicagoSketch (vs seq) | 1.05 | 1.93 | 3.71 | 6.34 | 10.70 | 17.89 | 23.41 | **25.41** |
+| ChicagoSketch (self) | 1.00 | 1.85 | 3.55 | 6.06 | 10.23 | 17.11 | 22.39 | 24.30 |
+| EMA (vs seq) | 1.17 | 1.62 | 2.22 | 3.00 | 3.09 | 3.29 | 3.64 | 1.36 |
+
+- **Chicago Regional:** 5.88 s sequential → 0.141 s at 128 workers.
+- **Small networks:** EMA (74 origins, about 1 ms in total) has too little work to keep many
+  workers busy, and it gets slower at 128 workers. Sioux Falls (0.1 ms) and Braess are faster
+  than the timer can show, so they give no useful speedup.
+- **Overhead at P = 1:** `par` at 1 worker is about as fast as `seq` (ratio 1.04–1.17), so the
+  atomic adds and the parallel loop cost very little.
+
+### 8.2 Level 2: parallel shortest paths (M6)
+
+*To be completed in Milestone 6.*
 
 ---
 
 ## 9. Experiments and results (M7)
 
-*To be completed in Milestone 7.*
+*Results: to be completed once the experiments have run.*
+
+### 9.1 How the experiments are run
+
+`scripts/run_experiments.sbatch` is a **SLURM batch script** (SLURM is the cluster's job
+scheduler; `sbatch` puts the job in its queue). It asks for one node with 128 CPUs and, for
+**every converted network** in `data/processed/` (or only the ones named on the command line),
+smallest first, runs `./main`:
+
+1. **seq** (the sequential baseline) with 1 worker;
+2. **par** (origins in parallel) with P = 1, 2, 4, 8, 16, 32, 64, 128 workers.
+
+Each of these is **one invocation with `-repeat 10`**: 10 timed AON runs in the same process.
+Only the AON runs are timed; loading and checks are not part of the timings, and every
+invocation still prints PASS/FAIL for both checks.
+
+Each invocation is wrapped in **`/usr/bin/time -v`**, which reports the **maximum resident set
+size** (max RSS): the most RAM the process held at any moment. It covers the **whole process**
+(loading, the 10 runs and the checks), not only AON.
+
+```bash
+make main
+sbatch scripts/run_experiments.sbatch                                  # all networks
+sbatch scripts/run_experiments.sbatch ChicagoSketch ChicagoRegional    # chosen networks
+python3 scripts/plot.py results/timings/<date-time>                    # re-make plots later
+```
+
+Settings: `REPEAT` (default 10) and `PROCS_LIST` (default `1 2 4 8 16 32 64 128`) as
+environment variables; `--drop-first` in `plot.py` leaves out run 1 (warm-up).
+
+**Timer resolution.** `./main` prints each run time with 4 decimals (0.1 ms). Networks where
+one AON run takes less than that (Braess, Sioux Falls, Eastern Massachusetts) print `0.0000s`,
+so no speedup can be computed for them; `plot.py` leaves them out of the time plots and says so.
+They still appear in the memory plot.
+
+### 9.2 Output files
+
+One folder per job, `results/timings/<date-time>/`, so nothing is overwritten:
+
+| File | Contents |
+|---|---|
+| `info.txt` | networks, date, node, CPUs, SLURM job ID, git commit, settings |
+| `<Network>/seq_p1.log`, `<Network>/par_p<P>.log` | full output of `./main` + the `/usr/bin/time -v` report |
+| `runs.csv` | **one row per timed run**: `network,version,procs,run,seconds` |
+| `configs.csv` | one row per invocation: `network,version,procs,runs,mean_s,std_s,max_rss_kb,check_total,check_conservation` |
+
+Example `runs.csv` rows:
+```
+network,version,procs,run,seconds
+ChicagoRegional,par,16,1,0.2011
+ChicagoRegional,par,16,2,0.1893
+```
+
+### 9.3 Plots
+
+`scripts/plot.py` (called at the end of the job) writes to `results/plots/<date-time>/`, with
+**one curve per network** (legend ordered from smallest to largest network):
+
+| Plot | What it shows |
+|---|---|
+| `speedup_vs_seq.png` | **speedup vs the sequential baseline** = mean T_seq / mean T_par(P), with the ideal line y = P |
+| `self_speedup.png` | **self-speedup** = mean T_par(1) / mean T_par(P), with the ideal line y = P |
+| `runtime.png` | mean AON time per run vs P (solid: parallel; dashed: sequential, same colour) |
+| `memory.png` | max RSS vs P (solid: parallel; dashed: sequential, same colour) |
+
+- Every point is the **mean** of the runs; error bars are **± one standard deviation**.
+- For a speedup S = mean_ref / mean_P, the error bar is
+  S · √((std_ref / mean_ref)² + (std_P / mean_P)²), the usual rule for the error of a ratio.
+- The gap between the two speedup plots is the **overhead** of the parallel code on one worker
+  (atomic adds, task scheduling).
 
 ---
 

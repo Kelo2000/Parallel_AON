@@ -61,10 +61,32 @@ make clean                      # remove the ./main and ./test binaries
 ```bash
 # Load <prefix>.graph + .demand, benchmark sequential AON R times (default 5), run checks.
 # Only the AON runs are the benchmark; load and checks are timed separately.
-./main @mpl procs 1 -- <prefix> [-repeat R]
+./main @mpl procs <P> -- <prefix> [-version seq|par] [-repeat R]   # seq = baseline (default), par = origins in parallel
+./main @mpl procs 1  -- data/processed/ChicagoRegional -version seq -repeat 5   # sequential baseline
+./main @mpl procs 16 -- data/processed/ChicagoRegional -version par -repeat 5   # parallel, 16 workers
 ./main @mpl procs 1 -- tests/tiny/guide -repeat 1              # expect 3750.0, flows 300 350 0 600 0 500
 ./main @mpl procs 1 -- data/processed/SiouxFalls -repeat 5     # expect total travel time 3176000.0, PASS
 ```
+
+### Experiments (speedup + peak memory)
+
+```bash
+make main                                                   # build first; the job never rebuilds
+sbatch scripts/run_experiments.sbatch                       # ALL networks in data/processed/: seq P=1, par P=1..128, 10 runs each
+sbatch scripts/run_experiments.sbatch ChicagoSketch ChicagoRegional   # only the networks you name
+PROCS_LIST="1 2 4" REPEAT=3 bash scripts/run_experiments.sbatch SiouxFalls   # quick test on a node you already have
+squeue -u $USER                                             # is the job still running?
+cat results/timings/slurm-<jobid>.out                       # progress + summary table
+
+# Re-make tables and plots from an existing job folder
+python3 scripts/plot.py results/timings/<date-time>
+python3 scripts/plot.py results/timings/<date-time> --drop-first   # leave out warm-up run 1
+```
+
+Outputs: logs in `results/timings/<date-time>/<Network>/`; `runs.csv` (every run) and
+`configs.csv` (mean, std, peak memory, checks) in `results/timings/<date-time>/`;
+`speedup_vs_seq.png`, `self_speedup.png`, `runtime.png`, `memory.png` (one curve per network)
+in `results/plots/<date-time>/`.
 
 ## Layout and dependency rule
 
