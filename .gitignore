@@ -1,9 +1,8 @@
 # Compiled MaPLe binaries
 /main
-/test
 
 # Generated data and results (regenerate with `make data` / experiments)
-data/processed/*
+data/processed/
 !data/processed/.gitkeep
 results/**/*
 !results/*/
@@ -33,3 +32,4 @@ __pycache__/
 *~
 .DS_Store
 CLAUDE.md
+docs/

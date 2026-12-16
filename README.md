@@ -5,96 +5,111 @@ Course project for *Programming Parallel Algorithms* (NYU, Fall 2026).
 **All-or-nothing (AON) assignment:** given a road network with fixed travel times and an
 origin–destination (OD) trip table, find one shortest-path tree per origin, put every OD pair's
 trips on its shortest path, and add up the trips on each road. This project parallelizes that
-kernel in [MaPLe](https://github.com/MPLLang/mpl):
+kernel in [MaPLe](https://github.com/MPLLang/mpl).
 
-- **Level 1:** origins in parallel (sequential Dijkstra inside each).
-- **Level 2:** parallel shortest paths (frontier Bellman–Ford, Δ-stepping).
-- **Combining:** atomic compare-and-swap additions into one shared flow array.
+| Version | What runs |
+|---|---|
+| Sequential | one origin after another, Dijkstra inside each (the baseline) |
+| Parallel Dijkstra | origins in parallel, sequential Dijkstra inside each |
+| Parallel Bellman–Ford | origins in parallel, parallel frontier Bellman–Ford inside each |
+| Parallel Δ-stepping | origins in parallel, parallel Δ-stepping inside each |
 
-Full details: [`docs/PROJECT_REPORT.md`](docs/PROJECT_REPORT.md).
+The parallel versions add their trips into one shared flow array with atomic
+compare-and-swap. After every run, two checks confirm the result: the total travel time
+counted per road equals the total counted per trip, and flow is conserved at every node.
 
-## Commands
+## Layout
 
-All commands are run from the project folder:
+| Folder | Contents |
+|---|---|
+| `src/common/` | network loader (CSR road graph and OD demand) |
+| `src/seq/` | sequential AON, Dijkstra and the checks |
+| `src/par/` | parallel AON and the parallel searches |
+| `src/main.sml` | the program `./main` |
+| `scripts/convert_tntp.py` | converts TNTP files to `data/processed/` |
+| `scripts/experiments/` | the Slurm job for the final benchmark |
+| `scripts/analysis/` | turns the logs into tables and plots |
+| `tests/tiny/` | a small hand-solved network |
+| `lib/` | mpllib (not edited) |
 
-```bash
-cd /scratch/ltl2113/Parallel_Algo/Parallel_AON
-```
+## How to run
 
-### Data conversion (TNTP → `data/processed/`)
-
-Raw networks come from <https://github.com/bstabler/TransportationNetworks>. Put each network
-folder, unchanged, in `data/raw/` (e.g. `data/raw/SiouxFalls/SiouxFalls_net.tntp`).
-
-```bash
-# Convert one network (output: data/processed/<Prefix>.graph and .demand)
-python3 scripts/convert_tntp.py data/raw/Braess-Example     # tiny 4-node example
-python3 scripts/convert_tntp.py data/raw/SiouxFalls
-python3 scripts/convert_tntp.py data/raw/Chicago-Sketch
-python3 scripts/convert_tntp.py data/raw/Eastern-Massachusetts
-python3 scripts/convert_tntp.py data/raw/chicago-regional   # large trips file (66 MB), takes a while
-python3 scripts/convert_tntp.py data/raw/Anaheim            # after copying Anaheim into data/raw/
-
-# Convert every folder in data/raw/
-make data
-```
-
-Each run prints a summary. Check it against the expected numbers
-(full table in [`docs/PROJECT_REPORT.md`](docs/PROJECT_REPORT.md), Section 4):
-
-| Network | nodes | links | zones | first_thru (0-based) | OD pairs kept | total trips | sum free-flow time |
-|---|---|---|---|---|---|---|---|
-| SiouxFalls | 24 | 76 | 24 | 0 | 528 | 360600.00 | 314.0000 |
-| Anaheim | 416 | 914 | 38 | 38 | 1406 | 104694.40 | 806.4710 |
-
-### Build
+**Data.** Download networks from
+<https://github.com/bstabler/TransportationNetworks> into `data/raw/<Network>/`, then convert:
 
 ```bash
-make main                       # build ./main
-make test                       # build ./test
-make MPL=../bin/mpl main        # if mpl is not on PATH (same for test)
-make clean                      # remove the ./main and ./test binaries
+python3 scripts/convert_tntp.py data/raw/SiouxFalls     # writes data/processed/SiouxFalls.graph and .demand
 ```
 
-### Run
+`make data` converts every folder in `data/raw/`.
+
+**Build and run.**
 
 ```bash
-# Load <prefix>.graph + .demand, benchmark sequential AON R times (default 5), run checks.
-# Only the AON runs are the benchmark; load and checks are timed separately.
-./main @mpl procs <P> -- <prefix> [-version seq|par] [-repeat R]   # seq = baseline (default), par = origins in parallel
-./main @mpl procs 1  -- data/processed/ChicagoRegional -version seq -repeat 5   # sequential baseline
-./main @mpl procs 16 -- data/processed/ChicagoRegional -version par -repeat 5   # parallel, 16 workers
-./main @mpl procs 1 -- tests/tiny/guide -repeat 1              # expect 3750.0, flows 300 350 0 600 0 500
-./main @mpl procs 1 -- data/processed/SiouxFalls -repeat 5     # expect total travel time 3176000.0, PASS
+make main                                                       # add MPL=<path to mpl> if mpl is not on PATH
+./main @mpl procs 128 -- data/processed/SiouxFalls -version dijkstra
 ```
 
-### Experiments (speedup + peak memory)
+```
+./main @mpl procs <P> -- <prefix> [-version seq|dijkstra|bf|delta] [-delta D] [-repeat R]
+```
+
+- `-version` is `seq` (default), `dijkstra`, `bf` or `delta`. `delta` needs `-delta D`, the
+  bucket width in road-time units.
+- `-repeat` is the number of timed AON runs (default 5). Only the AON is timed; loading and
+  the checks are not.
+- The output ends with a `RESULT` line: median, min and mean time, and the checks (PASS/FAIL).
+
+**Final experiment.** It runs on the cluster as one Slurm job. The job runs the Δ sweep, every
+version on the five networks at every P, then the tables and plots, one run at a time:
 
 ```bash
-make main                                                   # build first; the job never rebuilds
-sbatch scripts/run_experiments.sbatch                       # ALL networks in data/processed/: seq P=1, par P=1..128, 10 runs each
-sbatch scripts/run_experiments.sbatch ChicagoSketch ChicagoRegional   # only the networks you name
-PROCS_LIST="1 2 4" REPEAT=3 bash scripts/run_experiments.sbatch SiouxFalls   # quick test on a node you already have
-squeue -u $USER                                             # is the job still running?
-cat results/timings/slurm-<jobid>.out                       # progress + summary table
-
-# Re-make tables and plots from an existing job folder
-python3 scripts/plot.py results/timings/<date-time>
-python3 scripts/plot.py results/timings/<date-time> --drop-first   # leave out warm-up run 1
+python3 scripts/analysis/network_table.py      # network sizes and mean road time, needed by the job
+sbatch scripts/experiments/run_final.sbatch    # or name networks: ... run_final.sbatch ChicagoRegional
 ```
 
-Outputs: logs in `results/timings/<date-time>/<Network>/`; `runs.csv` (every run) and
-`configs.csv` (mean, std, peak memory, checks) in `results/timings/<date-time>/`;
-`speedup_vs_seq.png`, `self_speedup.png`, `runtime.png`, `memory.png` (one curve per network)
-in `results/plots/<date-time>/`.
+Settings are environment variables, with these defaults:
 
-## Layout and dependency rule
+| Variable | Default | Meaning |
+|---|---|---|
+| `PROCS_LIST` | `1 2 4 8 16 32 64 128` | processor counts for the parallel versions |
+| `REPEAT` | `5` | timed runs per configuration |
+| `REPEAT_SLOW_P1` | `3` | timed runs for Bellman–Ford and Δ-stepping at P = 1 on `SLOW_NETWORKS` |
+| `SLOW_NETWORKS` | `ChicagoRegional Philadelphia Sydney` | networks where those P = 1 runs take minutes |
+| `SWEEP_FACTORS` | `0.5 1 2 5 10 20` | Δ values tried, as multiples of the mean road time |
+| `SWEEP_REPEAT` | `3` | timed runs per sweep point (at P = 128) |
+| `SKIP_SWEEP` | `0` | `1` reuses the Δ already in `results/final/best_delta.csv` |
+| `DRY_RUN` | `0` | `1` prints the commands without running anything |
 
-- `lib/` — mpllib (course version, never edited)
-- `src/common/` — shared code; uses only `lib/`
-- `src/seq/` — sequential code; uses `common/`
-- `src/par/` — parallel code; uses `common/`, may call `seq/`
-- `src/main.sml` — driver
-- `tests/`, `scripts/`, `data/`, `results/`, `docs/`, `report/`
+Outputs go to `results/final/`: one log per run, `runs.csv`, `summary.csv`, and the plots in
+`plots/` (speedup, self-speedup and peak memory). To redraw them from the logs:
 
-`main.mlb` / `test.mlb` list files in the order lib → common → seq → par → main (or tests).
+```bash
+python3 scripts/analysis/parse_logs.py && python3 scripts/analysis/plots.py
+```
+
+## Results
+
+One Slurm job on one node (AMD EPYC 9754, 128 cores), five networks. Times are median AON
+times over 5 runs (3 for the slowest P = 1 runs). **Speedup** = sequential time ÷ parallel time at P = 128. **Peak memory**
+is the maximum resident set size of the whole process.
+
+| Network | Nodes | Links | Zones | Trips | Sequential time (s) | Speedup P=128: Dijkstra | Δ-stepping | Bellman–Ford | Peak GB: Sequential | Dijkstra P=128 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Barcelona | 1,020 | 2,522 | 110 | 184,680 | 0.01 | 14.6 | 2.8 | 2.4 | 0.01 | 0.46 |
+| GoldCoast | 4,807 | 11,140 | 1,068 | 139,256 | 0.83 | 34.0 | 9.8 | 5.7 | 0.08 | 0.84 |
+| ChicagoRegional | 12,982 | 39,018 | 1,790 | 1,315,990 | 4.91 | 75.2 | 17.0 | 11.3 | 0.28 | 2.17 |
+| Philadelphia | 13,389 | 40,003 | 1,525 | 14,336,062 | 4.08 | 80.2 | 15.1 | 5.9 | 0.15 | 1.70 |
+| Sydney | 33,113 | 75,379 | 3,264 | 785,047 | 19.92 | 78.8 | 13.9 | 3.7 | 0.43 | 7.84 |
+
+- **Parallel Dijkstra is the fastest:** 75–80× at P = 128 on the three large networks. It
+  costs only about 1.1× the sequential time on one processor.
+- **Bellman–Ford and Δ-stepping** repeat much of their work (6–23× the sequential time on one
+  processor), so even at P = 128 they reach only 2.4–17×. Δ-stepping is always faster than
+  Bellman–Ford.
+- **Δ** is 5 × each network's mean road time, the fastest value in the sweep on every network.
+- **Memory** grows with P, because up to 128 origins run at once, each with its own arrays.
+  The sequential version stays under 0.5 GB.
+- **Checks:** all 125 runs passed, and every version gives the same total travel time as the
+  sequential version.
+- Barcelona's sequential run takes only 0.014 s, so its speedups are noisy.

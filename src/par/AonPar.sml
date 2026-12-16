@@ -1,59 +1,82 @@
-(* AonPar.sml — Parallel AON, Level 1: origins in parallel.
-   ---------------------------------------------------------------------
-   The idea
-   ---------------------------------------------------------------------
-   Same as AonSeq.aon, except the origins run AT THE SAME TIME.
-   - Each origin calls AonSeq.dijkstra, which makes its OWN dist,
-     pred_link, order and heap  -> private, no sharing.
-   - Each origin's load_tree_par makes its OWN carry -> private.
-   - The ONLY shared data is `flow`: two origins may add to the same road
-     at the same moment. So only flow updates use atomic_add.
+(* AonPar.sml — parallel AON, Level 1: origins in parallel. Parallel only.
 
-   Determinism: with decimal trips, the order of atomic adds changes
-   between runs, so the last digits of flow may differ. Whole-number
-   trips (e.g. Sioux Falls) give exactly the same result every run.
+   Same as AonSeq.aon, but the origins run at the same time. Each origin runs
+   its own search on fresh arrays and has its own carry array, so nothing is
+   shared except `flow`, which every origin adds to with atomic_add (CAS).
+   The search inside each origin is a parameter (Search.search_fn): Dijkstra,
+   frontier Bellman–Ford or Δ-stepping.
 
-   Reused from AonSeq (unchanged): heap, dijkstra, and the checks.
-*)
+   With decimal trips the order of the atomic adds changes between runs, so
+   the last digits of flow may differ; whole-number trips give the same result
+   every run. *)
 
 structure AonPar =
 struct
 
   (* ================================================================== *)
-  (* 0. atomic add on a real array: a[i] += x, safely            *)
+  (* Atomic add on a real array: a[i] += x, safely                       *)
   (* ================================================================== *)
-  (* Built from compare-and-swap (CAS) + retry:
-     1. old  = a[i]
-     2. new  = old + x
-     3. seen = MLton.Parallel.arrayCompareAndSwap (a, i) (old, new)
-              (swaps only if a[i] is still `old`; returns what was there)
-     4. if Real.== (seen, old) then done        (the swap happened)
-        else go back to 1                        (someone changed a[i]; retry)
-     Note: use Real.== to compare reals; plain `=` does not work on reals. *)
+  (* a[i] += x with compare-and-swap; retries if another task changed a[i] first. *)
   fun atomic_add (a: real Array.array, i: int, x: real) : unit =
     let
-      val old  = Array.sub (a, i)                                      (* 1. read *)
-      val new  = old + x                                               (* 2. compute *)
-      val seen = MLton.Parallel.arrayCompareAndSwap (a, i) (old, new)  (* 3. try to swap *)
+      val old  = Array.sub (a, i)                                      (* read *)
+      val new  = old + x                                               (* compute *)
+      val seen = MLton.Parallel.arrayCompareAndSwap (a, i) (old, new)  (* try to swap *)
     in
-      if Real.== (seen, old) then ()                                   (* 4a. it worked *)
-      else atomic_add (a, i, x)                                        (* 4b. retry *)
+      if Real.== (seen, old) then ()                                   (* it worked *)
+      else atomic_add (a, i, x)                                        (* retry *)
+    end
+
+
+  (* Loads orig's trips path by path, walking back from each destination; it needs
+     only pred_link, not the settle order. *)
+  fun load_paths_par (g: Network.graph, d: Network.demand, orig: int,
+                      pred_link: int Array.array, flow: real Array.array) : unit =
+    let
+      val n = #num_nodes g
+      val (lo, hi) = Network.pairs_of d orig
+
+      (* follow parent roads from v back to the origin, adding q trips to each road;
+         steps guards against a broken tree, which would otherwise loop forever *)
+      fun walk (v, q, steps) =
+        if v = orig then ()
+        else if steps > n then raise Fail ("path from origin " ^ Int.toString orig ^ " has a loop")
+        else
+          let val e = Array.sub (pred_link, v)
+          in
+            if e = ~1 then raise Fail ("no parent road for node " ^ Int.toString v)
+            else ( atomic_add (flow, e, q)
+                 ; walk (Seq.nth (#from_node g) e, q, steps + 1) )
+          end
+    in
+      Util.for (lo, hi) (fn k => walk (Seq.nth (#dest d) k, Seq.nth (#trips d) k, 0))
+    end
+
+  (* Like aon_par, but each origin loads its trips path by path. *)
+  fun aon_par_paths (g: Network.graph, d: Network.demand,
+                     tree: Network.graph * int -> real Array.array * int Array.array)
+      : real Array.array =
+    let
+      val flow = Array.array (#num_links g, 0.0)
+      fun do_origin orig =
+        let val (lo, hi) = Network.pairs_of d orig
+        in
+          if lo < hi then
+            let val (_, pred_link) = tree (g, orig)
+            in load_paths_par (g, d, orig, pred_link, flow) end
+          else ()
+        end
+    in
+      ForkJoin.parfor 1 (0, #num_zones d) do_origin;
+      flow
     end
 
 
   (* ================================================================== *)
-  (* 1. load one origin's trips, with atomic flow updates        *)
+  (* Load one origin's trips, with atomic flow updates                    *)
   (* ================================================================== *)
-  (* Same as AonSeq.load_tree, with ONE change:
-       add (flow, r, c)        ->  atomic_add (flow, r, c)     (flow is shared)
-       add (carry, parent, c)  ->  unchanged                   (carry is private)
-     Steps:
-     1. carry = array of num_nodes 0.0
-     2. for each OD pair k of orig: carry[dest[k]] += trips[k]
-     3. for i = count-1 down to 1:
-          v = order[i], r = pred_link[v], c = carry[v]
-          atomic_add (flow, r, c)
-          carry[from_node[r]] += c                                     *)
+  (* Like AonSeq.load_tree, with a private carry array and atomic adds into
+     the shared flow. *)
   fun load_tree_par (g: Network.graph, d: Network.demand, orig: int,
                      pred_link: int Array.array, order: int Array.array,
                      count: int, flow: real Array.array) : unit =
@@ -87,22 +110,12 @@ struct
 
 
   (* ================================================================== *)
-  (* 2. — the full parallel AON                                     *)
+  (* The full parallel AON                                               *)
   (* ================================================================== *)
-  (* Same as AonSeq.aon, with ONE change: the origin loop is parallel.
-     Steps:
-     1. flow = array of num_links 0.0            (one shared array)
-     2. do_origin orig:
-          if orig has OD pairs (lo < hi in Network.pairs_of d orig):
-            (_, pred_link, order, count) = AonSeq.dijkstra (g, orig)
-            load_tree_par (g, d, orig, pred_link, order, count, flow)
-     3. PARALLEL for orig = 0 .. num_zones-1: do_origin orig
-          (sequential version was: Util.for (0, z) do_origin)
-          Use the library's parallel-for; find its exact name with
-            grep -rn "fun parfor" lib/
-          If it takes a grain size, use 1 (each origin is a big task).
-     4. return flow                                                    *)
-  fun aon_par (g: Network.graph, d: Network.demand) : real Array.array =
+  (* Parallel AON: every origin in parallel (grain 1, each origin is a big task),
+     running `search` and then loading its tree. *)
+  fun aon_par (g: Network.graph, d: Network.demand, search: Search.search_fn)
+      : real Array.array =
     let
       val m = #num_links g
       val z = #num_zones d
@@ -114,7 +127,7 @@ struct
           val (lo, hi) = Network.pairs_of d orig
         in
           if lo < hi then
-            let val (_, pred_link, order, count) = AonSeq.dijkstra (g, orig)
+            let val (_, pred_link, order, count) = search (g, orig)
             in load_tree_par (g, d, orig, pred_link, order, count, flow)
             end
           else ()
@@ -123,8 +136,5 @@ struct
       ForkJoin.parfor 1 (0, z) do_origin;    (* WAS: Util.for (0, z) do_origin *)
       flow
     end
-
-
-    
 
 end

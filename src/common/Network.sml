@@ -97,10 +97,8 @@ struct
     else raise Fail (filename ^ ": expected " ^ Int.toString expected
                      ^ " words, found " ^ Int.toString (DS.length words))
 
-  (* offsets (length num_groups+1) for keys that are sorted by group.
-       1. count items per group (sequential loop; checks range and order),
-       2. exclusive prefix sum of the counts (Seq.scan),
-       3. append the total, so offsets[num_groups] = number of items. *)
+  (* CSR offsets (length num_groups+1) for sorted keys: count per group, then an
+     exclusive prefix sum (Seq.scan) with the total appended. *)
   fun offsets_from_sorted_keys (num_groups: int) (keys: int Seq.t) : int Seq.t =
     let
       val n = Seq.length keys

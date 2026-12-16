@@ -1,10 +1,8 @@
 lib/github.com/mpllang/mpllib/sources.mpl.mlb
 src/common/Network.sml
-src/common/SEARCH.sml
-src/common/FlowIO.sml
 src/seq/AonSeq.sml
-src/par/AtomicAdd.sml
-src/par/AonPar.sml
-src/par/FrontierBF.sml
+src/par/Search.sml
+src/par/FrontierBFSinglePass.sml
 src/par/DeltaStepping.sml
+src/par/AonPar.sml
 src/main.sml

@@ -9,8 +9,11 @@ Usage
 Input
 -----
 A folder with exactly one ``*_net.tntp`` and one ``*_trips.tntp`` file
-(``.tntp.gz`` also accepted). Outputs are named after the net file's prefix,
-e.g. ``Chicago-Sketch/ChicagoSketch_net.tntp`` -> ``ChicagoSketch.graph``.
+(``.tntp.gz`` and ``.tntp.zip`` also accepted; ``_net``/``_trips`` match in any
+case, e.g. ``Birmingham_Net.tntp``). Outputs are named after the net file's
+prefix in CamelCase without hyphens, e.g.
+``Chicago-Sketch/ChicagoSketch_net.tntp`` -> ``ChicagoSketch.graph`` and
+``berlin-center_net.tntp`` -> ``BerlinCenter.graph``.
 Outputs always go to ``<project>/data/processed/``.
 
 Output formats (plain numbers plus a tag word, no comments)
@@ -41,7 +44,9 @@ Standard library only. This script is never timed.
 """
 
 import gzip
+import io
 import re
+import zipfile
 import sys
 from pathlib import Path
 
@@ -60,8 +65,10 @@ def fail(msg):
 # ---------------------------------------------------------------- file finding
 
 def find_one(folder, kind):
-    """Return the single *_<kind>.tntp(.gz) file in folder (no subfolders)."""
-    hits = sorted(folder.glob(f"*_{kind}.tntp")) + sorted(folder.glob(f"*_{kind}.tntp.gz"))
+    """Return the single *_<kind>.tntp(.gz/.zip) file in folder (no subfolders).
+    The '_<kind>' part matches in any case."""
+    ends = tuple(f"_{kind}.tntp{ext}" for ext in ("", ".gz", ".zip"))
+    hits = sorted(p for p in folder.iterdir() if p.is_file() and p.name.lower().endswith(ends))
     if not hits:
         fail(f"no *_{kind}.tntp (or .tntp.gz) file in {folder}")
     if len(hits) > 1:
@@ -73,13 +80,23 @@ def find_one(folder, kind):
 def open_text(path):
     if path.name.endswith(".gz"):
         return gzip.open(path, "rt", encoding="utf-8", errors="replace")
+    if path.name.endswith(".zip"):
+        z = zipfile.ZipFile(path)
+        # skip folders and the macOS metadata folder (__MACOSX/) some zips carry
+        members = [i for i in z.infolist()
+                   if not i.is_dir() and not i.filename.startswith("__MACOSX/")]
+        if len(members) != 1:
+            fail(f"{path.name}: expected one file inside the zip, found {len(members)}")
+        return io.TextIOWrapper(z.open(members[0]), encoding="utf-8", errors="replace")
     return open(path, "r", encoding="utf-8", errors="replace")
 
 
 def prefix_of(net_path):
-    """'ChicagoSketch_net.tntp(.gz)' -> 'ChicagoSketch'."""
+    """'ChicagoSketch_net.tntp(.gz)' -> 'ChicagoSketch';
+    'berlin-center_net.tntp' -> 'BerlinCenter' (CamelCase, no hyphens)."""
     name = net_path.name
-    return name[: name.rindex("_net.tntp")]
+    prefix = name[: name.lower().rindex("_net.tntp")]
+    return "".join(part[:1].upper() + part[1:] for part in prefix.split("-"))
 
 
 # ---------------------------------------------------------------- parsing
@@ -252,5 +269,5 @@ def convert(folder):
 
 if __name__ == "__main__":
     if len(sys.argv) != 2:
-        sys.exit("usage: python3 scripts/convert_tntp.py data/raw/<NetworkFolder>")
+        sys.exit("usage: python3 scripts/convert_tntp.py <folder with *_net.tntp and *_trips.tntp>")
     convert(sys.argv[1])

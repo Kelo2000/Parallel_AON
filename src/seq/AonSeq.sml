@@ -1,34 +1,20 @@
-(* AonSeq.sml — Milestone 3. Sequential all-or-nothing (AON) assignment.
-   SKELETON: every body is `raise Fail "TODO ..."`; Kelo writes the bodies.
-   (For now all sequential AON code lives in this one file; it will be split
-   into separate files later, when the parallel searches are added.)
+(* AonSeq.sml — sequential all-or-nothing (AON) assignment. Sequential only.
 
-   ---------------------------------------------------------------------
-   The whole algorithm
-   ---------------------------------------------------------------------
-   flow = zeros (one entry per link ID)
-   for each origin `orig` that has OD pairs:
-     1. dijkstra: shortest-path tree from orig
-          -> dist[v], pred_link[v] (the road used to reach v),
-             order (nodes in the order they were settled), count
-     2. load_tree: put each pair's trips on the destination, then walk the
-        settle order BACKWARDS, pushing each node's load onto its pred_link
-        and on to the node before it.
-   total_travel_time(flow) = sum over links of time * flow
-                           = sum over OD pairs of trips * dist   (check!)
+   For each origin that has trips, Dijkstra builds a shortest-path tree (dist,
+   pred_link, and the settle order), then load_tree puts the origin's trips on
+   the tree: it walks the settle order backwards and passes each node's trips
+   onto the road it was reached by.
 
-   ---------------------------------------------------------------------
-   Network functions / fields used (see src/common/Network.sml)
-   ---------------------------------------------------------------------
-   Network.out_links g u   -> (lo, hi): roads leaving u are lo .. hi-1
-   Network.pairs_of d orig -> (lo, hi): OD pairs of orig are lo .. hi-1
-     (both are curried: `Network.out_links g u`, not `(g, u)`)
-   graph  fields: #num_nodes, #num_links, #num_zones, #first_thru,
-                  #from_node, #to_node, #time      (Seq.t: use Seq.nth s i)
-   demand fields: #dest, #trips                    (Seq.t: use Seq.nth s i)
-   Annotate `(g: Network.graph)` / `(d: Network.demand)`: both records have
-   fields called num_zones and offsets, so SML needs the type to pick one.
-*)
+   The per-origin arrays (dist, pred_link, order, carry, heap) live in one
+   workspace that is allocated once per AON run and reused for every origin.
+   A program that never forks keeps everything in MaPLe's root heap, which is
+   not collected, so fresh arrays per origin piled up garbage (11.6 GB peak on
+   ChicagoRegional, against 0.3 GB with the workspace). The parallel AON runs
+   many origins at once and calls `dijkstra`, the same search on fresh arrays.
+
+   The checks are run after the AON and never timed. total_travel_time (per
+   road) must equal total_trip_time (per trip); conservation_error must be ~0.
+   Known totals: tests/tiny/guide 3750.0, Sioux Falls 3176000.0. *)
 
 structure AonSeq =
 struct
@@ -128,46 +114,19 @@ struct
   (* ================================================================== *)
   (* Piece 2 — Dijkstra from one origin                                  *)
   (* ================================================================== *)
-  (* Returns (dist, pred_link, order, count):
-       dist[v]      shortest travel time from orig to v (posInf if unreachable)
-       pred_link[v] ID of the last road on the shortest path to v (~1 if none)
-       order[0 .. count-1]  nodes in the order they were settled (order[0] = orig)
-       count        number of settled nodes
-     Steps:
-     1. N = num_nodes, M = num_links
-        dist = array of N Real.posInf, pred_link = array of N ~1,
-        order = array of N 0, count = ref 0, heap = heap_new (M+1)
-     2. dist[orig] := 0.0; push (0.0, orig)
-     3. while the heap is not empty:
-          pop (k, u)
-          if k > dist[u]: skip (an old, outdated entry — "lazy deletion")
-          else:
-            order[!count] := u; count := !count + 1
-            if u < first_thru andalso u <> orig: do not expand
-              (centroid rule: routes may not pass through other zones)
-            else for each road e in Network.out_links g u:
-              v = to_node[e], nd = dist[u] + time[e]
-              if nd < dist[v]: dist[v] := nd; pred_link[v] := e; push (nd, v)
-     4. return (dist, pred_link, order, !count)
-     Hint: a `while` loop can be a recursive function:
-       fun loop () = if heap_is_empty h then () else (... ; loop ())
-     Later improvement: early stopping once all destinations are settled. *)
-
-  fun dijkstra (g: Network.graph, orig: int) =
+  (* Dijkstra from orig into the given arrays (dist all posInf, heap empty).
+     Returns count; order[0 .. count-1] holds the nodes in settle order. *)
+  fun dijkstra_into (dist: real Array.array, pred_link: int Array.array,
+                     order: int Array.array, h: heap)
+                    (g: Network.graph, orig: int) : int =
     let
-      val n = #num_nodes g
-      val m = #num_links g
-      val dist      = Array.array (n, Real.posInf)
-      val pred_link = Array.array (n, ~1)
-      val order     = Array.array (n, 0)
-      val count     = ref 0
-      val h         = heap_new (m + 1)
+      val count = ref 0
 
-      (* Try to improve v using road e, which leaves u. *) 
-      fun relax (u, e) =
+      (* Try to improve v using road e, which leaves u (du = dist[u]). *)
+      fun relax (du, e) =
         let
-          val v  = Seq.nth (#to_node g) e
-          val new_cost = Array.sub (dist, u) + Seq.nth (#time g) e
+          val v        = Seq.nth (#to_node g) e
+          val new_cost = du + Seq.nth (#time g) e
         in
           if new_cost < Array.sub (dist, v) then
             ( Array.update (dist, v, new_cost)
@@ -176,13 +135,14 @@ struct
           else ()
         end
 
-      (* Relax all roads leaving u*)
+      (* Relax all roads leaving u. dist[u] is final here, so read it once. *)
       fun expand u =
         let
           val (lo, hi) = Network.out_links g u
+          val du = Array.sub (dist, u)
           fun loop e =
             if e >= hi then ()
-            else (relax (u, e); loop (e + 1))
+            else (relax (du, e); loop (e + 1))
         in
           loop lo
         end
@@ -198,41 +158,76 @@ struct
       fun loop () =
         if heap_is_empty h then ()
         else
-          let 
+          let
             val (k, u) = heap_pop_min h
           in
             (if k > Array.sub (dist, u) then ()   (* old entry: skip *)
              else settle u);
             loop ()
           end
-
     in
       Array.update (dist, orig, 0.0);
       heap_push (h, 0.0, orig);
       loop ();
-      (dist, pred_link, order, !count)
+      !count
+    end
+
+  (* Dijkstra on fresh arrays, for the parallel AON (each origin has its own). *)
+  fun dijkstra (g: Network.graph, orig: int)
+      : real Array.array * int Array.array * int Array.array * int =
+    let
+      val n = #num_nodes g
+      val dist      = Array.array (n, Real.posInf)
+      val pred_link = Array.array (n, ~1)
+      val order     = Array.array (n, 0)
+      val h         = heap_new (#num_links g + 1)
+      val count     = dijkstra_into (dist, pred_link, order, h) (g, orig)
+    in
+      (dist, pred_link, order, count)
     end
 
 
+  (* ================================================================== *)
+  (* Piece 3 — the workspace, reused for every origin                    *)
+  (* ================================================================== *)
+
+  type workspace =
+    { dist      : real Array.array,   (* N; distance from the current origin *)
+      pred_link : int Array.array,    (* N; last road on the shortest path *)
+      order     : int Array.array,    (* N; settle order, only 0 .. count-1 is read *)
+      carry     : real Array.array,   (* N; all zero between origins *)
+      heap      : heap }              (* M+1 entries, emptied before each origin *)
+
+  fun new_workspace (g: Network.graph) : workspace =
+    let
+      val n = #num_nodes g
+    in
+      { dist      = Array.array (n, Real.posInf)
+      , pred_link = Array.array (n, ~1)
+      , order     = Array.array (n, 0)
+      , carry     = Array.array (n, 0.0)
+      , heap      = heap_new (#num_links g + 1) }
+    end
+
+  (* Dijkstra into the workspace: reset dist and the heap, then search.
+     pred_link needs no reset, since only nodes settled in this search are read. *)
+  fun dijkstra_ws (ws: workspace, g: Network.graph, orig: int) : int =
+    ( Array.modify (fn _ => Real.posInf) (#dist ws)
+    ; #size (#heap ws) := 0
+    ; dijkstra_into (#dist ws, #pred_link ws, #order ws, #heap ws) (g, orig) )
+
 
   (* ================================================================== *)
-  (* Piece 3 — load one origin's trips onto the tree                    *)
+  (* Piece 4 — load one origin's trips onto the tree                    *)
   (* ================================================================== *)
-  (* Adds the trips of all OD pairs of `orig` to `flow`, using the tree
-     from dijkstra. carry[v] = trips that must still travel INTO v.
-     Steps:
-     1. carry = array of num_nodes 0.0
-     2. for each OD pair k in Network.pairs_of d orig:
-          carry[dest[k]] := carry[dest[k]] + trips[k]
-     3. for i = count-1 down to 1 (position 0 is the origin; skip it):
-          v = order[i], r = pred_link[v]
-          flow[r] := flow[r] + carry[v]
-          carry[from_node[r]] := carry[from_node[r]] + carry[v]*)
-  fun load_tree (g: Network.graph, d: Network.demand, orig: int,
-                 pred_link: int Array.array, order: int Array.array,
-                 count: int, flow: real Array.array) : unit =
+  (* Adds orig's trips to flow along the tree in the workspace (carry[v] = trips
+     still to travel into v), and leaves carry all zero for the next origin. *)
+  fun load_tree (ws: workspace, g: Network.graph, d: Network.demand,
+                 orig: int, count: int, flow: real Array.array) : unit =
     let
-      val carry = Array.array (#num_nodes g, 0.0)
+      val carry     = #carry ws
+      val pred_link = #pred_link ws
+      val order     = #order ws
 
       (* a[i] += x *)
       fun add (a: real Array.array, i: int, x: real) =
@@ -249,33 +244,28 @@ struct
             val v      = Array.sub (order, i)          (* current node at this step *)
             val r      = Array.sub (pred_link, v)      (* road v arrived on *)
             val c      = Array.sub (carry, v)          (* trips into v *)
-            val parent = Seq.nth (#from_node g) r      (* prev node: where that road r starts *)
+            val parent = Seq.nth (#from_node g) r      (* where road r starts *)
           in
-            add (flow, r, c);                          (* add flow on the road r *)
-            add (carry, parent, c);                    (* pass back the carry on to prev node(parent) *)
+            add (flow, r, c);                          (* add flow on road r *)
+            add (carry, parent, c);                    (* pass the carry back to the parent *)
+            Array.update (carry, v, 0.0);              (* v is done: clear it *)
             back (i - 1)                               (* next node, closer in *)
           end
     in
-      back (count - 1)
+      back (count - 1);
+      Array.update (carry, orig, 0.0);
+      Util.for (lo, hi) (fn k => Array.update (carry, Seq.nth (#dest d) k, 0.0))
     end
 
 
   (* ================================================================== *)
-  (* Piece 4 — the full sequential AON                                   *)
+  (* Piece 5 — the full sequential AON                                   *)
   (* ================================================================== *)
-  (* Steps:
-     1. flow = array of num_links 0.0
-     2. for orig = 0 .. num_zones-1:
-          if orig has OD pairs (lo < hi in Network.pairs_of d orig):
-            (dist, pred_link, order, count) = dijkstra (g, orig)
-            load_tree (g, d, orig, pred_link, order, count, flow)
-     3. return flow *)
+  (* Sequential AON: every origin in turn, one workspace for the whole run. *)
   fun aon (g: Network.graph, d: Network.demand) : real Array.array =
     let
-      val m = #num_links g      (* M: number of roads  (from .graph header) *)
-      val z = #num_zones d      (* Z: number of zones  (from .demand header) *)
-
-      val flow = Array.array (m, 0.0) 
+      val flow = Array.array (#num_links g, 0.0)
+      val ws   = new_workspace g
 
       (* One origin: search + load, only if it sends trips. *)
       fun do_origin orig =
@@ -283,24 +273,21 @@ struct
           val (lo, hi) = Network.pairs_of d orig     (* its OD rows: lo .. hi-1 *)
         in
           if lo < hi then
-            let val (_, pred_link, order, count) = dijkstra (g, orig)
-            in load_tree (g, d, orig, pred_link, order, count, flow)
+            let val count = dijkstra_ws (ws, g, orig)
+            in load_tree (ws, g, d, orig, count, flow)
             end
           else ()
         end
     in
-      Util.for (0, z) do_origin;   (* origins 0 .. Z-1, one after another *)
+      Util.for (0, #num_zones d) do_origin;   (* origins 0 .. Z-1, one after another *)
       flow
-    end 
+    end
 
 
   (* ================================================================== *)
   (* Check — total travel time                                           *)
   (* ================================================================== *)
-  (* Sum over all links e of time[e] * flow[e].
-     It must equal the sum over all OD pairs of trips * dist[dest]
-     (every trip pays exactly its shortest-path time).
-     Expected: guide example (tests/tiny/guide) 3750.0; Sioux Falls 3176000.0. *)
+  (* Total travel time counted per road: sum of time[e] * flow[e]. *)
   fun total_travel_time (g: Network.graph, flow: real Array.array) : real =
     let
       val total = ref 0.0
@@ -316,15 +303,8 @@ struct
   (* Checks — run after AON, never timed                                 *)
   (* ================================================================== *)
 
-  (* Flow conservation. For every node v we compute
-
-         net[v] = (flow out of v - flow into v) - (trips starting at v - trips ending at v)
-
-     One formula covers all three rules at once:
-       - at an origin, the flow going out equals the trips that start there;
-       - at a destination, the flow coming in equals the trips that end there;
-       - at every other node, flow in = flow out.
-     So net[v] should be ~0 everywhere. Returns the largest |net[v] *)
+  (* Largest |net[v]| over all nodes, where net[v] = (flow out - flow in)
+     - (trips starting at v - trips ending at v); it should be ~0. *)
   fun conservation_error (g: Network.graph, d: Network.demand,
                           flow: real Array.array) : real =
     let
@@ -359,30 +339,20 @@ struct
       !worst
     end
 
-  (* Total travel time counted per trip: sum over all OD pairs of
-     trips * dist[dest], with dist from a fresh dijkstra per origin.
-
-     Must equal total_travel_time (counted per road). Both totals are the
-     same no matter how ties between equal-length paths are broken.
-     It uses our own dijkstra, so it catches LOADING bugs (trips put on the
-     wrong roads, lost or counted twice), not SHORTEST-PATH bugs. Shortest
-     paths are confirmed by comparing the total with known numbers
-     (guide 3750.0, Sioux Falls 3176000.0).
-     An unreachable destination gives dist = posInf, so the total is
-     infinite and the check fails. *)
+  (* Total travel time counted per trip: sum of trips * dist[dest]. It catches
+     loading bugs; an unreachable destination makes it infinite, so the check fails. *)
   fun total_trip_time (g: Network.graph, d: Network.demand) : real =
     let
+      val ws    = new_workspace g
       val total = ref 0.0
       fun do_origin orig =
         let val (lo, hi) = Network.pairs_of d orig
         in
           if lo < hi then
-            let val (dist, _, _, _) = dijkstra (g, orig)
-            in
-              Util.for (lo, hi) (fn k =>
+            ( ignore (dijkstra_ws (ws, g, orig))
+            ; Util.for (lo, hi) (fn k =>
                 total := !total + Seq.nth (#trips d) k
-                                  * Array.sub (dist, Seq.nth (#dest d) k))
-            end
+                                  * Array.sub (#dist ws, Seq.nth (#dest d) k)) )
           else ()
         end
     in

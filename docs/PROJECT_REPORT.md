@@ -69,13 +69,23 @@ Parallel_AON/
 │   │                         load_tree, aon, and the checks
 │   │                         (total_travel_time, total_trip_time,
 │   │                         conservation_error)                       (M3)
-│   ├── par/                  parallel only: ONE file in use
-│   │   ├── AonPar.sml        ALL parallel code: atomic_add (CAS),
-│   │   │                     load_tree_par, aon_par (origins in
-│   │   │                     parallel, Dijkstra from AonSeq inside)    (M5)
+│   ├── par/                  parallel only (compiled in this order)
+│   │   ├── Search.sml        type search_fn = the shape of dijkstra:
+│   │   │                     (graph, origin) -> (dist, pred_link,
+│   │   │                     order, count)                       (M6, done)
+│   │   ├── FrontierBFTwoPass.sml    BF-two-pass: write_min, bf_round,
+│   │   │                     build_pred_link (after the search),
+│   │   │                     build_order, bf_search                  (M6)
+│   │   ├── FrontierBFSinglePass.sml BF-single-pass: write_min, bf_round
+│   │   │                     (records parents), build_order, bf_rounds,
+│   │   │                     bf_tree, bf_search                      (M6)
+│   │   ├── FrontierBF.sml    old copy, no longer compiled (to be deleted)
+│   │   ├── DeltaStepping.sml Δ-stepping on the BF-single-pass round:
+│   │   │                     delta_core, delta_search, delta_tree     (M6)
 │   │   ├── AtomicAdd.sml     (placeholder, comment only, not used)
-│   │   ├── FrontierBF.sml    (placeholder for M6, comment only)
-│   │   └── DeltaStepping.sml (placeholder for M6, comment only)
+│   │   └── AonPar.sml        Level 1: atomic_add (CAS), load_tree_par,
+│   │                         aon_par (origins in parallel, Dijkstra
+│   │                         from AonSeq inside)                       (M5)
 │   └── main.sml              load → pick -version seq|par → time AON
 │                             R times → checks
 ├── tests/
@@ -88,7 +98,10 @@ Parallel_AON/
 │   ├── convert_tntp.py       TNTP → .graph / .demand                    (M1)
 │   ├── check.py              (placeholder; checks are in AonSeq.sml)    (M4)
 │   ├── run_experiments.sbatch  SLURM job: networks × workers × versions (M7)
-│   └── plot.py               speedup / memory plots                     (M7)
+│   ├── plot.py               speedup / memory plots                     (M7)
+│   ├── run_methods.sbatch    SLURM job array: search methods × load modes,
+│   │                         one large network per task                 (M7)
+│   └── plot_methods.py       method-comparison plots and summary table  (M7)
 ├── data/
 │   ├── raw/                  TNTP files as downloaded (never edited)
 │   └── processed/            <Name>.graph, <Name>.demand (generated)
@@ -102,17 +115,24 @@ Parallel_AON/
 
 - **Current simplification:** all sequential AON code lives in **one file, `src/seq/AonSeq.sml`**
   (heap, Dijkstra, tree loading, `aon`, checks). It uses only `lib/` and `src/common/Network.sml`.
-- **Same for the parallel code:** all of it lives in **one file, `src/par/AonPar.sml`**
+- **Level 1 parallel code** (M5) lives in **one file, `src/par/AonPar.sml`**
   (`atomic_add`, `load_tree_par`, `aon_par`). It uses `src/common/Network.sml` and calls
   `AonSeq.dijkstra` for the search inside each origin.
-- The other files in `src/common/`, `src/par/` and `tests/` contain only a comment. They are
-  compiled (listed in `main.mlb`) but define nothing. The code may be split into separate
-  files later, when the parallel searches (M6) are added.
+- **Level 2 parallel searches** (M6) each get their own file in `src/par/`: `Search.sml`
+  (the shared search type), `FrontierBFTwoPass.sml`, `FrontierBFSinglePass.sml` and
+  `DeltaStepping.sml`. They come **before**
+  `AonPar.sml` in `main.mlb`, so `aon_par` can later be given any of them.
+- `src/common/FlowIO.sml`, `src/common/SEARCH.sml`, `src/par/AtomicAdd.sml` and
+  `tests/test.sml` contain only a comment. They are compiled (listed in `main.mlb`) but define
+  nothing.
 - `common/` uses only `lib/`.
 - `seq/` uses `common/`.
 - `par/` uses `common/` and may call the sequential code (Level 1 runs sequential Dijkstra inside each origin).
 - `main.mlb` lists files in this order:
-  `lib/.../mpllib/sources.mpl.mlb` → `src/common/*` → `src/seq/AonSeq.sml` → `src/par/*` → `src/main.sml` (or `tests/test.sml`).
+  `lib/.../mpllib/sources.mpl.mlb` → `src/common/*` → `src/seq/AonSeq.sml` →
+  `src/par/Search.sml`, `FrontierBFTwoPass.sml`, `FrontierBFSinglePass.sml`,
+  `DeltaStepping.sml`, `AtomicAdd.sml`, `AonPar.sml` →
+  `src/main.sml` (or `tests/test.sml`).
 
 This keeps the sequential baseline free of any parallel code, so the baseline is a fair comparison.
 
@@ -129,8 +149,8 @@ This keeps the sequential baseline free of any parallel code, so the baseline is
 | M4 | Checker | checks in `src/seq/AonSeq.sml`, run by `src/main.sml`; `tests/tiny/` | passes on the hand-solved tiny network and on Sioux Falls | ✅ (in MaPLe; `scripts/check.py` not needed) |
 | M5 | Parallel over origins | `src/par/AonPar.sml` (atomic add + Dijkstra inside, all in one file) | matches seq at every worker count; first speedups on Chicago Sketch | ✅ (up to 41.7× on Chicago Regional) |
 | — | **Checkpoint Nov 30** | M0–M5 | | |
-| M6 | Parallel shortest paths | `FrontierBF.sml`, `DeltaStepping.sml` | drop-in through `SEARCH.sml`; checker passes | ⏳ |
-| M7 | Experiments | `run_experiments.sbatch`, `plot.py` | speedup, peak memory, BF vs Δ-stepping, Δ sweep, crossover | ⏳ |
+| M6 | Parallel shortest paths | `src/par/Search.sml`, `FrontierBFTwoPass.sml`, `FrontierBFSinglePass.sml`, `DeltaStepping.sml` | drop-in through `Search.search_fn`; checker passes | 🔧 in progress: BF-two-pass, BF-single-pass and Δ-stepping written and wired in (`-search`, `-delta`, `-load`); delta sweep planned |
+| M7 | Experiments | `scripts/experiments/run_final.sbatch`, `scripts/analysis/` | speedup, peak memory, BF vs Δ-stepping, Δ sweep, crossover | ✅ final results in Section 9.5 (Parallel Dijkstra 75–80× at P = 128) |
 | M8 | Final report | `report/` | due Dec 14 | ⏳ |
 | Stretch | Frank–Wolfe loop | — | only if time allows | ⏳ |
 
@@ -148,6 +168,12 @@ two clean, 0-based, sorted files (`.graph` and `.demand`) that the MaPLe code lo
 - Each network folder goes, unchanged, into `data/raw/<NetworkFolder>/`. Files in `data/raw/` are never edited.
 - Networks in `data/raw/`: **SiouxFalls**, **Braess-Example**, **Eastern-Massachusetts**,
   **Chicago-Sketch**, **chicago-regional**.
+- **Large benchmark networks** are read from a full copy of the collection in
+  `Data/Raw/TransportationNetworks-master/` (not in git): **Berlin-Center**,
+  **Birmingham-England**, **Philadelphia** and **Sydney**. Small networks have too little work
+  per origin to show parallel speedup, so the benchmark uses these four plus Chicago Regional.
+  For Berlin, Berlin-Center is used; it is the largest of the Berlin networks (the others are
+  single districts).
 
 **TNTP format** (what the converter reads). Each file has a metadata header, then data:
 
@@ -169,8 +195,8 @@ two clean, 0-based, sorted files (`.graph` and `.demand`) that the MaPLe code lo
 
 | Step | What happens | Why |
 |---|---|---|
-| 1. Find files | In the given folder, find exactly one `*_net.tntp` and one `*_trips.tntp` (`.tntp.gz` also works). Stop with an error if one is missing or there are several. | Folder names and file prefixes differ (e.g. `Eastern-Massachusetts/EMA_net.tntp`). |
-| 2. Name outputs | Use the **file prefix**: `EMA_net.tntp` → `EMA.graph`, `EMA.demand`. | One stable name per network. |
+| 1. Find files | In the given folder, find exactly one `*_net.tntp` and one `*_trips.tntp` (`.tntp.gz` and `.tntp.zip` also work; `_net`/`_trips` match in any case, e.g. `Birmingham_Net.tntp`). A zip must hold one file; the macOS `__MACOSX/` folder some zips carry is ignored. Stop with an error if a file is missing or there are several. | Folder names, file prefixes and capitals differ (e.g. `Eastern-Massachusetts/EMA_net.tntp`), and Sydney's trips come zipped. The raw files are read as downloaded, never unpacked or renamed. |
+| 2. Name outputs | Use the **file prefix**, in CamelCase without hyphens: `EMA_net.tntp` → `EMA.graph`, `EMA.demand`; `berlin-center_net.tntp` → `BerlinCenter.graph`. | One stable name per network, usable as a program argument. |
 | 3. Read metadata | `NUMBER OF NODES`, `NUMBER OF LINKS`, `NUMBER OF ZONES`, `FIRST THRU NODE`, `TOTAL OD FLOW`. | Needed for the header and for the checks. |
 | 4. Read roads | Drop comments and `;`, split on whitespace, keep columns by position: `init_node`, `term_node`, `capacity`, `free_flow_time`, `b`, `power`. Drop `length` and everything after `power`. | Only travel time is used by AON; `capacity`, `b`, `power` are kept for a later Frank–Wolfe step. |
 | 5. 0-based IDs | Subtract 1 from every node ID, and from `FIRST THRU NODE`. | SML arrays start at 0, so the MaPLe code never needs a `−1`. |
@@ -253,6 +279,13 @@ python3 scripts/convert_tntp.py data/raw/SiouxFalls        # one network
 python3 scripts/convert_tntp.py data/raw/Chicago-Sketch
 python3 scripts/convert_tntp.py data/raw/chicago-regional  # large: 66 MB trips file
 make data                                                  # every folder in data/raw/
+
+# large benchmark networks (raw files in Data/Raw/TransportationNetworks-master/)
+python3 scripts/convert_tntp.py Data/Raw/TransportationNetworks-master/Berlin-Center       # -> BerlinCenter
+python3 scripts/convert_tntp.py Data/Raw/TransportationNetworks-master/Birmingham-England  # -> Birmingham
+python3 scripts/convert_tntp.py Data/Raw/TransportationNetworks-master/Philadelphia        # -> Philadelphia
+python3 scripts/convert_tntp.py Data/Raw/TransportationNetworks-master/Sydney              # -> Sydney (zipped 207 MB trips, ~30 s, ~2 GB memory)
+make data-large                                            # all four
 ```
 
 Printed summary (Sioux Falls):
@@ -277,11 +310,27 @@ by `from_node`.
 | EMA (Eastern Massachusetts) | 74 | 258 | 74 | 0 | 1113 | 65576.38 | 65576.38 | 44.4144 |
 | ChicagoSketch | 933 | 2950 | 387 | 0 | 93135 | 1137493.44 | 1260907.44 | 9978.6400 |
 | ChicagoRegional | 12982 | 39018 | 1790 | 1790 | 2296227 | 1315989.74 | 1360427.88 | 37995.1130 |
+| BerlinCenter | 12981 | 28376 | 865 | 865 | 49688 | 168222.30 | 168222.30 | 152664.6666 |
+| Birmingham | 14639 | 33937 | 898 | 898 | 470805 | 565200.64 | 633870.46 | 635.8162 |
+| Philadelphia | 13389 | 40003 | 1525 | 1525 | 1149795 | 14336062.00 | 18503872.00 | 35667.7644 |
+| Sydney | 33113 | 75379 | 3264 | 3264 | 3340619 | 785046.97 | 854772.13 | 27709.7800 |
+
+**Benchmark networks** (Chicago Regional plus the four large networks):
+
+| Network | zero-time roads | mean road time | origin = destination trips dropped |
+|---|---|---|---|
+| ChicagoRegional | 3,650 | 0.9738 | 44438.14 (3.3%) |
+| BerlinCenter | 8,806 | 5.3801 | 0 |
+| Birmingham | 24 | 0.0187 | 68669.82 (10.8%) |
+| Philadelphia | 9,802 | 0.8916 | 4167810.00 (22.5%) |
+| Sydney | 0 | 0.3676 | 69725.15 (8.2%) |
 
 - **SiouxFalls matches the expected values** (24 / 76 / 24 / 0 / 528 / 360600.00 / 314.0000).
-- **"Trips in file"** equals `TOTAL OD FLOW` in the header for every network, so the trip files were read completely.
-- **Trips kept < trips in file** for the two Chicago networks. The difference is exactly the
-  origin = destination trips that were dropped (Chicago Sketch: 123414.00; Chicago Regional: 44438.14).
+- **"Trips in file"** equals `TOTAL OD FLOW` in the header for every network except Sydney
+  (see Section 4.6), so the trip files were read completely.
+- **Trips kept < trips in file** for the two Chicago networks, Birmingham, Philadelphia and
+  Sydney. The difference is exactly the origin = destination trips that were dropped (Chicago
+  Sketch: 123414.00; Chicago Regional: 44438.14; the others in the table above).
 - Anaheim (expected: 416 / 914 / 38 / 38 / 1406 / 104694.40 / 806.4710) is not in `data/raw/` yet.
 
 ### 4.6 Data quirks to remember
@@ -289,8 +338,17 @@ by `from_node`.
 - **Zero travel times.** Some roads have `time = 0.0`, e.g. the zone connectors in both Chicago
   networks (first lines of `ChicagoSketch.graph`: `0 546 0.0 …`). Shortest-path code must handle
   zero-weight edges correctly (they are allowed; only negative times are rejected).
-- **`FIRST_THRU`.** Only Chicago Regional has centroids (`FIRST_THRU = 1790`, so zones `0 … 1789`
-  cannot be passed through). The other files say `FIRST THRU NODE 1` in TNTP, which gives `0` = no restriction.
+- **`FIRST_THRU`.** Chicago Regional and the four large networks have centroids
+  (`FIRST_THRU = Z`, so the zones cannot be passed through). The small files say
+  `FIRST THRU NODE 1` in TNTP, which gives `0` = no restriction.
+- **Many zero-time roads in Berlin-Center (8,806) and Philadelphia (9,802).** These are mostly
+  zone connectors. They exercise the zero-time handling of the BF searches.
+- **Time units differ between networks** (mean road time from 0.0187 in Birmingham to 5.38 in
+  Berlin-Center). So Δ for Δ-stepping must be chosen per network, as a multiple of the mean road
+  time that the program prints.
+- **Sydney's trip total.** The sum of all trip entries (854772.13) is 0.6% above the header's
+  `TOTAL OD FLOW` (849339.0), so the converter prints a warning. The entries themselves are read
+  and used as they are. Sydney's trip file also lists 7,310,136 pairs with 0 trips, which are dropped.
 - **Braess** is a tiny 4-node example. It is useful for hand checks. Some of its values are extreme
   (`time = 1e-08`, `b = 1e9`) because they are written for Frank–Wolfe, not AON.
 
@@ -620,7 +678,96 @@ Section 9):
 
 ### 8.2 Level 2: parallel shortest paths (M6)
 
-*To be completed in Milestone 6.*
+*In progress. The full section is written when M6 is finished.*
+
+**Frontier Bellman–Ford: the search.** Both BF variants run the same rounds. Each round
+takes the **frontier** (the nodes whose distance just improved) and relaxes all their roads in
+parallel. Distances are lowered only with an atomic minimum (`write_min`, compare-and-swap with
+retry). Each frontier entry owns one output slot per road, found by a prefix sum of the
+out-degrees, so no two entries write the same slot. Old copies of a node (whose distance has
+improved since they were added) are skipped, and zones other than the origin are not expanded.
+Rounds stop when the frontier is empty. The two variants differ only in **how each node's parent
+road is found**. "Single" and "two" refer to the extra passes over the roads after the search
+(none vs two); the search itself runs its rounds in both.
+
+**BF-two-pass (`FrontierBFTwoPass`): parents found after the search.** The rounds compute only
+the distances. The parent roads are then found from the final distances, in two passes over all
+roads (each pass in parallel):
+- A road `u → v` is **tight** if `u` is reached, `u` is not a zone other than the origin, and
+  `dist[u] + time = dist[v]`.
+- **First pass:** each node takes a tight road whose start is **strictly closer**
+  (`dist[u] < dist[v]`). These nodes get **level 0** (the origin also has level 0). Each node's
+  parent is claimed with compare-and-swap, so the first accepted road wins.
+- **Second pass, for zero-time roads:** on a road with time 0, both ends have the same distance,
+  so the first pass cannot use it. This pass runs in rounds: in round `r`, a node without a
+  parent may take a tight road from a node attached in an **earlier round**, and gets level
+  `r`. Rounds stop when nothing changes. Because a node only attaches to an earlier one, two nodes
+  can never pick each other, so **no loop** can form. The Chicago networks have such roads
+  (774 in Chicago Sketch, 3,650 in Chicago Regional, mostly zone connectors).
+- **Check:** every reached node except the origin must now have a parent; otherwise the program
+  stops with an error naming the node.
+- **Walking order:** the reached nodes **sorted by distance, then by level**. A parent is either
+  strictly closer than its child, or at the same distance with a lower level, so every parent
+  comes before its children and the origin comes first.
+
+**BF-single-pass (`FrontierBFSinglePass`): parents recorded during the rounds.**
+- When a road `u → v` lowers `dist[v]`, its slot stores `v`, the new distance **and the road**.
+- After each round, distances no longer change. For each improved node, the one slot whose value
+  equals `dist[v]` gives its parent road (`pred_link[v]`), and the round number is stored as
+  `fin_round[v]`. Only one slot can match, because a distance is only replaced by a strictly
+  smaller one. The last round that improves a node sets its final parent.
+- A parent got its final distance in an **earlier round** than its child, because a frontier
+  entry is only relaxed if its node has not improved since it was added. So there are no loops,
+  even through zero-time roads.
+- **Walking order:** the reached nodes **sorted by distance, then by round**. Sorting by
+  distance first keeps the order right even in a rare floating-point case where a parent
+  improves by a tiny amount after its child was finalized.
+- The file has two entry points that share one round loop (`bf_rounds`): `bf_search` returns
+  `(dist, pred_link, order, count)` like Dijkstra, and `bf_tree` returns only
+  `(dist, pred_link)`, with **no order and no sort**, for load by path.
+
+**Two loading modes (`-load`).**
+- **Load by tree** (`-load tree`, default; `AonPar.aon_par` + `load_tree_par`): walk the
+  walking order from the far end back to the origin, passing each node's trips to its parent road
+  (section 8.1). One atomic add per reached node. It needs the walking order.
+- **Load by path** (`-load path`; `AonPar.aon_par_paths` + `load_paths_par`): for every OD pair
+  of the origin, start at the destination and follow the parent roads back to the origin, adding
+  the pair's trips to each road with the atomic add. It needs **only `pred_link`**. One atomic
+  add per road of each OD pair's path. A walk longer than the number of nodes, or a node with no
+  parent road, stops the program with an error.
+- With load by path, BF-single-pass uses `bf_tree` (no sort). Dijkstra and BF-two-pass still
+  build their order and the order is dropped.
+
+| `-search` \ `-load` | `tree` | `path` |
+|---|---|---|
+| `dijkstra` | `aon_par` with `AonSeq.dijkstra` (Level 1) | `aon_par_paths`, Dijkstra with the order dropped |
+| `bf-two-pass` | `aon_par` with `FrontierBFTwoPass.bf_search` | `aon_par_paths`, two-pass search with the order dropped |
+| `bf-single-pass` | `aon_par` with `FrontierBFSinglePass.bf_search` | `aon_par_paths` with `FrontierBFSinglePass.bf_tree` (no sort) |
+| `delta` | `aon_par` with `DeltaStepping.delta_search delta` | `aon_par_paths` with `DeltaStepping.delta_tree delta` (no sort) |
+
+**Δ-stepping (`DeltaStepping`): BF rounds, closest bucket first.**
+- **Buckets:** distances are split into buckets of width Δ (`-delta`); an entry with distance `x`
+  is in bucket `floor (x / Δ)`.
+- **Pool:** the pending entries (node, distance it was added with) form one pool. Each step
+  drops old copies (the node has improved since), finds the **closest non-empty bucket**, and
+  runs **one parallel BF-single-pass round** on that bucket's entries only. The new entries go
+  back into the pool. Entries that land in the same bucket are picked up by the next step, so a
+  bucket is repeated until it is empty; then the next bucket is processed.
+- **Reuse:** the round (`FrontierBFSinglePass.bf_round`), the parent recording during the rounds,
+  and the walking order (`FrontierBFSinglePass.build_order`, by distance then round) are those of
+  BF-single-pass. The round counter runs across all buckets, so a parent always finishes in an
+  earlier round than its child.
+- **Correct for any Δ:** a round never lowers a distance below the true shortest distance, and
+  the search only stops when no entry is left, so the final distances are the same as Dijkstra's
+  for every Δ. Δ only changes how much repeated work is done.
+- **Effect of Δ:** a small Δ processes nodes almost in distance order, like Dijkstra (little
+  repeated work, many small rounds, little parallelism). A very large Δ puts everything in one
+  bucket, which is plain Bellman–Ford (few large rounds, more repeated work).
+- **Choosing Δ:** with `-search delta`, the program prints the network's **mean road time**
+  before the runs. The planned delta sweep (M7) uses Δ = 0.5×, 1×, 2×, 5×, 10× and 50× that
+  value on Chicago Regional.
+- Two entry points share `delta_core`: `delta_search delta` (with the order, for load by tree)
+  and `delta_tree delta` (only `(dist, pred_link)`, for load by path).
 
 ---
 
@@ -697,6 +844,136 @@ ChicagoRegional,par,16,2,0.1893
 - The gap between the two speedup plots is the **overhead** of the parallel code on one worker
   (atomic adds, task scheduling).
 
+### 9.4 Method comparison: does the search method matter?
+
+**Question.** On large networks, which search inside each origin gives the best AON, and does
+load by path (no walking order, no sort) pay off against load by tree?
+
+**Networks.** Chicago Regional, Philadelphia and Sydney, the three largest converted networks
+(Section 4.5). Small networks have too little work per origin to show speedup.
+
+**Versions.** The sequential baseline plus six parallel versions. In tables and plots every
+parallel version is called **"par: <search> + <load>"**:
+
+| Log name | Name in plots | Why it is included |
+|---|---|---|
+| `seq` | sequential (Dijkstra + tree, P = 1) | the baseline every speedup is measured against |
+| `dijkstra-tree` | par: Dijkstra + tree (Level 1 only) | the parallel reference |
+| `bftp-tree` | par: BF-two-pass + tree | parents found after the search, against single-pass |
+| `bfsp-tree` / `bfsp-path` | par: BF-single-pass + tree / path | does skipping the sort pay off? |
+| `delta-tree` / `delta-path` | par: Δ-stepping + tree / path | the same question for Δ-stepping |
+
+**Δ for Δ-stepping.** The networks use different time units (mean road time from 0.019 to 5.4),
+so one fixed Δ would mean something different on each. Each network uses
+**Δ = 4 × its mean road time** (sum of road times / number of roads), computed by the job script
+and written to `info.txt`: 3.895 for Chicago Regional, 3.567 for Philadelphia (3.5665), 1.470 for Sydney.
+
+**How it is run.** `scripts/run_methods.sbatch` is a SLURM **job array**: one task per network,
+each on its own 128-core node with a 12-hour limit, so the networks run at the same time. Each
+task runs `seq` once, then every parallel version at P = 128, 64, 32, 16, 4, 1 (largest first),
+with 10 timed runs per invocation, each wrapped in `/usr/bin/time -v` for the peak memory. Logs
+go to `results/timings/methods-<job id>/<Network>/<version>_p<P>.log`. Each task calls
+`scripts/plot_methods.py` when it ends, so the last task to finish leaves the complete tables
+and plots.
+
+**Outputs** (run 1 is dropped as a warm-up; mean ± one standard deviation):
+- In the job folder: `runs.csv`, `configs.csv` (as in Section 9.2) and `summary.csv`, one row per
+  network and version: Δ, sequential time, time at P = 1, overhead at P = 1 (T(1) / T_seq), best
+  speedup vs seq and its P, speedup vs seq and self-speedup at the largest P, peak memory at the
+  largest P and the extra memory over seq, and whether every check passed.
+- In `results/plots/methods-<job id>/`. Every figure has **one panel per network** and **one line
+  per version**, with the same style everywhere: **colour = search** (black Dijkstra, green
+  BF-two-pass, blue BF-single-pass, orange Δ-stepping) and **solid = load by tree, dashed = load by path**.
+
+| Plot | What it shows |
+|---|---|
+| `speedup_vs_seq.png` | T_seq / T(P), with the line y = 1 (no faster than sequential) |
+| `self_speedup.png` | T(1) / T(P) of the same version, with the ideal line y = P |
+| `runtime.png` | AON time per run (log scale); the sequential time as a dashed grey line |
+| `memory.png` | peak memory in GB; the sequential value as a dashed grey line |
+| `path_vs_tree.png` | T_tree / T_path for BF-single-pass and Δ-stepping; above 1 means load by path is faster |
+| `summary_bars.png` | speedup vs seq at the largest P, one group of bars per network: the one-glance answer |
+
+**How to read them.** A version that does more total work than Dijkstra (BF repeats relaxations)
+can show a high self-speedup and still be slower than the sequential baseline; the overhead at
+P = 1 in `summary.csv` shows this directly. Peak memory includes the loaded network, which is the
+same for every version, so `extra_rss_vs_seq_mb` is the better column to compare versions.
+
+*Results: pending (job not run yet).*
+
+### 9.5 Final results
+
+**Setup.** One Slurm job (19853286), one node: bn043, AMD EPYC 9754 (the job used 128 cores).
+Everything ran one after another, so no two runs shared the machine.
+
+- **Networks:** Barcelona, GoldCoast, ChicagoRegional, Philadelphia, Sydney (smallest first).
+- **Versions** (`./main -version ...`):
+  - **Sequential** (`seq`): `AonSeq.aon`, one reused workspace, P = 1;
+  - **Parallel Dijkstra** (`dijkstra`): origins in parallel, `AonSeq.dijkstra` inside each;
+  - **Parallel Bellman–Ford** (`bf`): origins in parallel, `FrontierBFSinglePass.bf_search` inside each;
+  - **Parallel Δ-stepping** (`delta`): origins in parallel, `DeltaStepping.delta_search Δ` inside each.
+- **Processors:** P = 1, 2, 4, 8, 16, 32, 64, 128 for the parallel versions.
+- **Repeats:** 5 timed AON runs per configuration, median reported (3 runs for Bellman–Ford and
+  Δ-stepping at P = 1 on ChicagoRegional, Philadelphia and Sydney, which take minutes).
+- **Timing:** only the AON call. Loading and checks are timed separately and never counted.
+- **Peak memory:** the maximum resident set size (max RSS) of the whole process, from
+  `/usr/bin/time -v`: the most physical memory the process held at any moment.
+
+**Choosing Δ.** The networks use different time units, so Δ is a multiple of each network's mean
+road time. A sweep ran Parallel Δ-stepping at P = 128 (3 runs each) with 0.5, 1, 2, 5, 10 and 20 ×
+the mean road time. **5 × was fastest on every network:**
+
+| Network | Barcelona | GoldCoast | ChicagoRegional | Philadelphia | Sydney |
+|---|---:|---:|---:|---:|---:|
+| Δ | 3.23 | 1.78 | 4.87 | 4.46 | 1.84 |
+
+**Main table.** Speedup = sequential median time ÷ parallel median time at P = 128.
+
+| Network | Nodes | Links | Zones | Trips | Sequential time (s) | Speedup at P = 128: Dijkstra | Δ-stepping | Bellman–Ford | Peak memory (GB): Sequential | Dijkstra, P = 128 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Barcelona | 1,020 | 2,522 | 110 | 184,680 | 0.01 | 14.6 | 2.8 | 2.4 | 0.01 | 0.46 |
+| GoldCoast | 4,807 | 11,140 | 1,068 | 139,256 | 0.83 | 34.0 | 9.8 | 5.7 | 0.08 | 0.84 |
+| ChicagoRegional | 12,982 | 39,018 | 1,790 | 1,315,990 | 4.91 | 75.2 | 17.0 | 11.3 | 0.28 | 2.17 |
+| Philadelphia | 13,389 | 40,003 | 1,525 | 14,336,062 | 4.08 | 80.2 | 15.1 | 5.9 | 0.15 | 1.70 |
+| Sydney | 33,113 | 75,379 | 3,264 | 785,047 | 19.92 | 78.8 | 13.9 | 3.7 | 0.43 | 7.84 |
+
+**What the results show.**
+- **Parallel Dijkstra is the best version.** On one processor it costs only 1.09–1.17 × the
+  sequential time, and on the three large networks it reaches **75–80× at P = 128**. There are
+  1,500–3,300 origins, so 128 processors always have enough independent work.
+- **Bellman–Ford and Δ-stepping do much more total work.** On one processor they take 6–23 × the
+  sequential time, because they relax the same roads many times. They scale well against their
+  own one-processor time (87–110× at P = 128 on the four larger networks), but that only makes up for the extra work:
+  their speedup over sequential stays at 2.4–17×. Δ-stepping is always faster than Bellman–Ford,
+  because sorting work into distance buckets repeats fewer relaxations.
+- **Small networks gain less.** Barcelona's sequential AON takes only 0.014 s, so task overhead
+  is large compared to the work, and its speedups are noisy.
+- **Memory.** Sequential needs at most 0.43 GB. Peak memory grows with P for every parallel
+  version, because up to 128 origins run at once, each with its own arrays, and MaPLe frees
+  garbage per task heap. Parallel Dijkstra stays at or below 7.84 GB (Sydney). Bellman–Ford uses
+  the most (28.3 GB on Sydney at P = 128), because it allocates new frontier arrays every round.
+
+**Checks.** All 125 runs (5 networks × (1 sequential + 3 parallel versions × 8 values of P))
+passed: per road = per trip (relative 1e-9), conservation PASS, exit status 0, and every run
+gives the same total travel time as the sequential version of its network.
+
+**Files.** All in `results/final/`:
+
+| File | Contents |
+|---|---|
+| `logs/<Network>/<version>_p<P>.log` | full output of one run, ending with a `RESULT` line and the `/usr/bin/time -v` report |
+| `runs.csv`, `summary.csv`, `summary.md` | one row per run; one row per network and version |
+| `sweep.csv`, `best_delta.csv` | the Δ sweep and the chosen Δ |
+| `report_table.csv`, `.md`, `.tex` | the main table above (LaTeX: `table*`, booktabs) |
+| `plots/` | speedup, self-speedup and memory per network and for all networks, `report_fig1` |
+
+```bash
+python3 scripts/analysis/parse_logs.py          # logs -> runs.csv, summary.csv, summary.md
+python3 scripts/analysis/plots.py               # results/final/plots/
+python3 scripts/analysis/make_report_table.py   # report_table.{csv,md,tex}, checks every run
+python3 scripts/analysis/plot_report.py         # plots/report_fig1.{pdf,png}: ChicagoRegional speedup and memory
+```
+
 ---
 
 ## 10. How to build and run
@@ -714,10 +991,51 @@ make MPL=../bin/mpl main                             # same, if mpl is not on PA
 ./main @mpl procs 1 -- data/processed/SiouxFalls -repeat 5
 ./main @mpl procs 1 -- data/processed/Anaheim -repeat 5   # after converting Anaheim
 
+# Parallel version (origins in parallel); -search picks the search inside each origin,
+# -load picks how trips are put on roads
+./main @mpl procs <P> -- <prefix> -version par [-search dijkstra|bf-two-pass|bf-single-pass] [-load tree|path] [-repeat R]
+./main @mpl procs 4  -- tests/tiny/guide -version par -search bf-two-pass    -load tree -repeat 1
+./main @mpl procs 4  -- tests/tiny/guide -version par -search bf-single-pass -load tree -repeat 1
+./main @mpl procs 4  -- tests/tiny/guide -version par -search bf-single-pass -load path -repeat 1
+./main @mpl procs 64 -- data/processed/ChicagoRegional -version par -search dijkstra       -load tree -repeat 5
+./main @mpl procs 64 -- data/processed/ChicagoRegional -version par -search bf-two-pass    -load tree -repeat 5
+./main @mpl procs 64 -- data/processed/ChicagoRegional -version par -search bf-single-pass -load tree -repeat 5
+./main @mpl procs 64 -- data/processed/ChicagoRegional -version par -search bf-single-pass -load path -repeat 5
+
+# Delta-stepping: -delta D is the bucket width (prints the mean road time to help choose D)
+./main @mpl procs 4  -- tests/tiny/guide          -version par -search delta -delta 3.0 -load tree -repeat 1
+./main @mpl procs 8  -- data/processed/SiouxFalls -version par -search delta -delta 4.0 -load tree -repeat 3
+./main @mpl procs 64 -- data/processed/ChicagoRegional -version par -search delta -delta <D> -load tree -repeat 5
+
 make test                                            # build ./test (tests later)
 ```
 
 `<prefix>` is the path without extension; the program reads `<prefix>.graph` and `<prefix>.demand`.
+
+**Program options**
+
+| Flag | Values | Default | Meaning |
+|---|---|---|---|
+| `-version` | `seq`, `par` | `seq` | `seq` = sequential baseline; `par` = origins in parallel |
+| `-search` | `dijkstra`, `bf-two-pass`, `bf-single-pass`, `delta` | `dijkstra` | search inside each origin: sequential Dijkstra, parallel frontier Bellman–Ford with parents found after the search (two-pass) or during it (single-pass), or Δ-stepping |
+| `-delta` | real > 0 | none | bucket width for `-search delta` (same units as road times); required with `delta` |
+| `-load` | `tree`, `path` | `tree` | how trips are put on roads: `tree` = walk the walking order back to the origin; `path` = follow each destination's path back to the origin (needs only `pred_link`) |
+| `-repeat` | integer ≥ 1 | 5 | number of timed AON runs |
+
+`-version seq` works only with `-search dijkstra -load tree` (the defaults); any other choice
+stops the program with an error. The header line shows all choices, e.g.
+`AON (par, procs 64, search bf-single-pass, load path), 5 run(s):`, or with Δ-stepping
+`AON (par, procs 64, search delta 2.0, load tree), 5 run(s):`.
+
+Expected totals for every `-search` and `-load` combination (the same as the sequential
+baseline), conservation PASS on all:
+
+| Network | Total travel time (per road = per trip) |
+|---|---|
+| tests/tiny/guide | 3750.0 (flows 300, 350, 0, 600, 0, 500) |
+| SiouxFalls | 3176000.0 |
+| ChicagoSketch | 16049642.6987 |
+| ChicagoRegional | 22546577.3995 |
 
 Expected load summary:
 
