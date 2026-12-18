@@ -974,6 +974,45 @@ python3 scripts/analysis/make_report_table.py   # report_table.{csv,md,tex}, che
 python3 scripts/analysis/plot_report.py         # plots/report_fig1.{pdf,png}: ChicagoRegional speedup and memory
 ```
 
+### 9.6 Peak memory with a single AON run
+
+**Question.** The peak memory in 9.5 is the **maximum resident set size** (the most RAM the
+process ever held) over the whole run: loading, 5 timed AON runs (3 for Bellman–Ford and
+Δ-stepping at P = 1 on the three large networks) and the checks. Does that peak come from one
+AON run, or does it grow with the repeated runs?
+
+**How.** `run_mem_single.sbatch` reruns all 125 configurations with `-repeat 1`. Everything
+else is the same: binary, flags, Δ values, checks, and the node type (AMD EPYC 9754). It ran as
+job 19928356 on bn051. All 125 runs passed the checks, exited with status 0 and gave the same
+totals as the final experiments.
+
+```bash
+mkdir -p results/mem_single && sbatch scripts/experiments/run_mem_single.sbatch
+python3 scripts/analysis/compare_mem_single.py   # results/mem_single/compare.{csv,md}
+```
+
+**Result.** Peak GB, final experiment (repeated runs) → single run:
+
+| Network | Version | P = 16 | P = 32 | P = 128 |
+|---|---|---|---|---|
+| ChicagoRegional | Parallel Dijkstra | 1.47 → 1.36 | 1.63 → 1.52 | 2.17 → 1.99 |
+| ChicagoRegional | Parallel Δ-stepping | 1.32 → 0.63 | 2.29 → 0.78 | 3.25 → 2.26 |
+| ChicagoRegional | Parallel Bellman–Ford | 1.32 → 0.63 | 2.40 → 0.87 | 4.29 → 2.67 |
+| Sydney | Parallel Dijkstra | 5.23 → 5.19 | 6.20 → 6.13 | 7.84 → 7.77 |
+| Sydney | Parallel Δ-stepping | 3.88 → 1.31 | 5.54 → 1.76 | 9.69 → 5.56 |
+| Sydney | Parallel Bellman–Ford | 5.68 → 2.48 | 7.28 → 4.18 | 28.30 → 11.06 |
+
+- **Sequential:** the same with one run (within 7% on every network).
+- **Parallel Dijkstra:** mostly within 10%, so its peak comes from one AON run. A few
+  low-P points are lower with one run (for example Sydney P = 2: 4.37 → 2.39 GB).
+- **Parallel Δ-stepping and Bellman–Ford:** the peak grows with repeated runs. With one run it
+  is up to 3 times lower at P = 8 to 32, and 20–60% lower at P = 128.
+- **Likely reason (not measured):** these two searches make much more short-lived garbage per origin than Dijkstra. At
+  higher P the garbage collector lets more of it pile up, so more runs give more chances
+  for a high peak. The memory numbers in 9.5 are therefore an upper bound for these two
+  versions; one AON run needs less. One odd point: Sydney Bellman–Ford at P = 1 was higher
+  with one run (0.65 → 1.11 GB).
+
 ---
 
 ## 10. How to build and run

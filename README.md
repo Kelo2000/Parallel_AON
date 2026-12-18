@@ -82,34 +82,42 @@ Settings are environment variables, with these defaults:
 | `DRY_RUN` | `0` | `1` prints the commands without running anything |
 
 Outputs go to `results/final/`: one log per run, `runs.csv`, `summary.csv`, and the plots in
-`plots/` (speedup, self-speedup and peak memory). To redraw them from the logs:
+`plots/` (speedup and self-speedup). To redraw them from the logs:
 
 ```bash
 python3 scripts/analysis/parse_logs.py && python3 scripts/analysis/plots.py
 ```
 
+**Peak memory of a single AON run.** The final job repeats each AON run, which raises the
+peak memory of the parallel searches. The memory results come from a second job that runs
+every configuration once, and the report figure (speedup and memory on ChicagoRegional) is drawn from both:
+
+```bash
+mkdir -p results/mem_single && sbatch scripts/experiments/run_mem_single.sbatch
+python3 scripts/analysis/compare_mem_single.py && python3 scripts/analysis/plot_report_single.py
+```
+
 ## Results
 
-One Slurm job on one node (AMD EPYC 9754, 128 cores), five networks. Times are median AON
-times over 5 runs (3 for the slowest P = 1 runs). **Speedup** = sequential time ÷ parallel time at P = 128. **Peak memory**
-is the maximum resident set size of the whole process.
+Two Slurm jobs, each on one node of the same type (AMD EPYC 9754, 128 cores): the final job
+for the times and the single-run job for the memory. Times are median AON times over 5 runs
+(3 for Bellman–Ford and Δ-stepping at P = 1). **Speedup** = sequential time ÷ parallel time at
+P = 128. **Peak memory** is the maximum resident set size of a run with a single AON
+(loading, one AON and the checks).
 
-| Network | Nodes | Links | Zones | Trips | Sequential time (s) | Speedup P=128: Dijkstra | Δ-stepping | Bellman–Ford | Peak GB: Sequential | Dijkstra P=128 |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Barcelona | 1,020 | 2,522 | 110 | 184,680 | 0.01 | 14.6 | 2.8 | 2.4 | 0.01 | 0.46 |
-| GoldCoast | 4,807 | 11,140 | 1,068 | 139,256 | 0.83 | 34.0 | 9.8 | 5.7 | 0.08 | 0.84 |
-| ChicagoRegional | 12,982 | 39,018 | 1,790 | 1,315,990 | 4.91 | 75.2 | 17.0 | 11.3 | 0.28 | 2.17 |
-| Philadelphia | 13,389 | 40,003 | 1,525 | 14,336,062 | 4.08 | 80.2 | 15.1 | 5.9 | 0.15 | 1.70 |
-| Sydney | 33,113 | 75,379 | 3,264 | 785,047 | 19.92 | 78.8 | 13.9 | 3.7 | 0.43 | 7.84 |
+| Network | Nodes | Links | Trips | Sequential time (s) | Speedup P=128: Dijkstra | Δ-stepping | Bellman–Ford | Peak GB: Sequential | Dijkstra P=128 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ChicagoRegional | 12,982 | 39,018 | 1,315,990 | 4.91 | 75.2 | 17.0 | 11.3 | 0.27 | 1.99 |
+| Philadelphia | 13,389 | 40,003 | 14,336,062 | 4.08 | 80.2 | 15.1 | 5.9 | 0.14 | 1.56 |
+| Sydney | 33,113 | 75,379 | 785,047 | 19.92 | 78.8 | 13.9 | 3.7 | 0.41 | 7.77 |
 
-- **Parallel Dijkstra is the fastest:** 75–80× at P = 128 on the three large networks. It
-  costs only about 1.1× the sequential time on one processor.
-- **Bellman–Ford and Δ-stepping** repeat much of their work (6–23× the sequential time on one
-  processor), so even at P = 128 they reach only 2.4–17×. Δ-stepping is always faster than
-  Bellman–Ford.
+- **Parallel Dijkstra is the fastest:** 75–80× at P = 128. It costs only about 1.1× the
+  sequential time on one processor.
+- **Bellman–Ford and Δ-stepping** repeat much of their work (6.5–23× the sequential time on
+  one processor), so even at P = 128 they reach only 3.7–17×. Δ-stepping is always faster
+  than Bellman–Ford.
 - **Δ** is 5 × each network's mean road time, the fastest value in the sweep on every network.
 - **Memory** grows with P, because up to 128 origins run at once, each with its own arrays.
   The sequential version stays under 0.5 GB.
-- **Checks:** all 125 runs passed, and every version gives the same total travel time as the
+- **Checks:** every run passed, and every version gives the same total travel time as the
   sequential version.
-- Barcelona's sequential run takes only 0.014 s, so its speedups are noisy.
