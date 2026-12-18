@@ -29,6 +29,7 @@ counted per road equals the total counted per trip, and flow is conserved at eve
 | `scripts/convert_tntp.py` | converts TNTP files to `data/processed/` |
 | `scripts/experiments/` | the Slurm job for the final benchmark |
 | `scripts/analysis/` | turns the logs into tables and plots |
+| `results/` | the final report and slides (PDF), and the final plots in `final/plots/` |
 | `tests/tiny/` | a small hand-solved network |
 | `lib/` | mpllib (not edited) |
 

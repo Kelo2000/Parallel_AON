@@ -10,7 +10,10 @@ data/processed/*
 !data/processed/Sydney.*
 results/**/*
 !results/*/
-!results/plots/**
+# Tracked: the final plots, and the report and slides (PDFs directly under results/)
+!results/final/plots/
+!results/final/plots/*
+!results/*.pdf
 !results/*/.gitkeep
 
 # Raw data: track only the networks we use
