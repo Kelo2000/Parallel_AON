@@ -2,8 +2,12 @@
 /main
 
 # Generated data and results (regenerate with `make data` / experiments)
-data/processed/
+data/processed/*
 !data/processed/.gitkeep
+# The three networks of the final results are tracked
+!data/processed/ChicagoRegional.*
+!data/processed/Philadelphia.*
+!data/processed/Sydney.*
 results/**/*
 !results/*/
 !results/plots/**
